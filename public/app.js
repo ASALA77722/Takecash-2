@@ -6,7 +6,7 @@ const fmtPts = n => (n||0).toLocaleString('fr-FR');
 const dateFR = t => t ? new Date(+t).toLocaleDateString('fr-FR', {day:'2-digit',month:'short',year:'numeric'}) : '—';
 let ME = null, PUB = null, SETTINGS = {};
 async function api(path, opts={}) {
- const r = await fetch(path, { headers: {'Content-Type':'application/json', ...(opts.method==='POST'?{'X-Takecash':'1'}:{})}, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
+ const r = await fetch(path, { credentials: 'include', headers: {'Content-Type':'application/json', ...(opts.method==='POST'?{'X-Takecash':'1'}:{})}, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
  const d = await r.json().catch(()=>({}));
  if (!r.ok) throw new Error(d.error || 'Erreur réseau');
  return d;
@@ -158,7 +158,7 @@ function vLogin(){
  <p class="small"><a href="#/reset">Mot de passe oublié ?</a></p>
  <p class="muted small center">Pas encore de compte ? <a href="#/inscription">S'inscrire</a></p></div>`;
  $('#f-login').onsubmit = async e=>{ e.preventDefault(); const f=new FormData(e.target);
- try{ await api('/api/auth/login',{method:'POST',body:{email:f.get('email'),password:f.get('password')}}); await refreshMe(); toast('Bienvenue '); location.hash = ME.role==='admin' ? '#/admin' : '#/dashboard'; route(); }
+    try{ const r = await api('/api/auth/login',{method:'POST',body:{email:f.get('email'),password:f.get('password')}}); ME = r.user; await refreshMe(); if (!ME) ME = r.user; renderNav(); toast('Bienvenue'); location.hash = ME && ME.role==='admin' ? '#/admin' : '#/dashboard'; route(); }
  catch(err){ $('#login-result').innerHTML = `<div class="alert err">${esc(err.message)}</div>`; } };
 }
 function vReset(initialToken){
