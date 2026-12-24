@@ -2,6 +2,7 @@
 const $ = (s, r=document) => r.querySelector(s);
 const eur = c => ((c||0)/100).toFixed(2).replace('.',',') + ' €';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtPts = n => (n||0).toLocaleString('fr-FR');
 const dateFR = t => t ? new Date(+t).toLocaleDateString('fr-FR', {day:'2-digit',month:'short',year:'numeric'}) : '—';
 let ME = null, PUB = null, SETTINGS = {};
 async function api(path, opts={}) {
@@ -25,6 +26,26 @@ function verifyBanner(){
 }
 
 /* ---------- Pages publiques ---------- */
+function palierBar(info){
+  if (!info || !info.palier_points) return '';
+  const pct = info.progress_pct ?? 0;
+  const line = info.claimed
+    ? `✅ Palier atteint : <strong>+${eur(info.palier_reward_cents)}</strong> reçu le ${dateFR(info.claimed_at)}`
+    : info.can_claim
+      ? `🏆 Palier atteint ! <strong>+${eur(info.palier_reward_cents)}</strong> à réclamer.`
+      : `<strong>${fmtPts(info.points)}</strong> / ${fmtPts(info.palier_points)} points — plus que <strong>${fmtPts(info.remaining)}</strong> avant <strong>+${eur(info.palier_reward_cents)}</strong>`;
+  return `<div class="card" style="margin-top:16px;border-color:#2f6b45">
+    <div class="rowflex" style="justify-content:space-between"><h3 style="margin:0">🎯 Palier : ${fmtPts(info.palier_points)} points</h3><span class="badge gold">${pct} %</span></div>
+    <div class="progress" style="margin:12px 0;height:14px"><i style="width:${pct}%"></i></div>
+    <div class="rowflex" style="justify-content:space-between"><span>${line}</span>
+    ${info.can_claim?'<button class="btn gold" id="btn-palier">Réclamer 🏆</button>':''}</div></div>`;
+}
+function bindPalier(redraw){
+  const b = $('#btn-palier'); if (!b) return;
+  b.onclick = async()=>{ b.disabled=true; b.textContent='En cours…';
+    try{ const r = await api('/api/palier/claim',{method:'POST',body:{}}); toast(r.message); await refreshMe(); if (redraw) redraw(); }
+    catch(e){ toast(e.message); b.disabled=false; } };
+}
 async function vHome(){
   const pub = await getPublic();
   const missions = pub.categories.flatMap(c => c.missions).slice(0, 6);
@@ -43,6 +64,7 @@ async function vHome(){
     <div class="card center"><h3>2. Faites une mission</h3><p class="muted">Quelques minutes.</p></div>
     <div class="card center"><h3>3. Retirez vos gains</h3><p class="muted">Dès 5,00 €.</p></div>
   </div>
+  ${palierBar({ palier_points: pub.settings.palier_points, palier_reward_cents: pub.settings.palier_reward_cents, points: ME ? (ME.points||0) : 0, progress_pct: ME && pub.settings.palier_points ? Math.min(100, Math.floor((ME.points||0)/pub.settings.palier_points*100)) : 0, remaining: Math.max(0, pub.settings.palier_points - (ME ? (ME.points||0) : 0)), claimed: false, can_claim: false })}
   ${missions.length ? `<h2 class="center">Missions du moment</h2><div class="grid g3">${missions.map(m=>`<div class="card mission-card"><div><span class="badge">Partenaire · ${esc(m.provider_name)}</span></div><h3>${esc(m.title)}</h3><div class="rowflex" style="justify-content:space-between;margin-top:auto"><span class="reward">${eur(m.reward_cents)}</span><a class="btn sm" href="#/missions">Voir</a></div></div>`).join('')}</div>` : ''}`;
 }
 async function vMissions(){
@@ -170,6 +192,7 @@ async function vDashboard(){
     <div class="card stat"><span>Gains cumulés</span><b>${eur(w.user.total_earned_cents)}</b></div>
     <div class="card stat"><span>Classement (semaine)</span><b>${mine?'#'+mine.rank:'—'}</b><span class="muted">${mine?mine.points+' pts':'Aucune mission validée'}</span></div>
   </div>
+  ${palierBar(w.palier)}
   <div class="card" style="margin-top:16px"><div class="rowflex" style="justify-content:space-between"><div><strong>${canWithdraw?'✅ Seuil de retrait atteint':'Retrait à '+eur(min)}</strong><div class="muted small">${eur(w.user.balance_cents)} / ${eur(min)} — ${w.settings.withdraw_methods.join(' · ')}</div></div>
   <a class="btn ${canWithdraw?'':'ghost'}" href="#/portefeuille">${canWithdraw?'Retirer mes gains':'Voir mon portefeuille'}</a></div>
   <div class="progress" style="margin-top:12px"><i style="width:${Math.min(100, w.user.balance_cents/min*100)}%"></i></div></div>
@@ -180,6 +203,7 @@ async function vDashboard(){
   <div class="card" style="margin-top:16px"><h3>📬 Notifications</h3>
   ${notifs.items.length?notifs.items.slice(0,6).map(n=>`<div class="notif"><div><strong>${esc(n.title)}</strong><br><span class="muted">${esc(n.body)}</span> <span class="small muted">· ${dateFR(n.created_at)}</span></div></div>`).join(''):'<p class="muted">Aucune notification.</p>'}
   ${notifs.items.some(n=>!n.is_read)?'<button class="btn sm ghost" id="btn-readnotif">Marquer comme lues</button>':''}</div>`;
+  bindPalier(()=>vDashboard());
   const rb=$('#btn-readnotif'); if (rb) rb.onclick=async()=>{ await api('/api/notifications/read',{method:'POST',body:{}}); vDashboard(); };
 }
 async function vWallet(isHistory){
@@ -268,6 +292,7 @@ async function vAdmin(){
           <div class="card stat"><span>Récompenses versées</span><b>${eur(d.rewards_cents)}</b></div>
           <div class="card stat"><span>Marge réelle</span><b style="color:${d.margin_cents>=0?'var(--green)':'var(--red)'}">${eur(d.margin_cents)}</b></div>
           <div class="card stat"><span>Bonus distribués</span><b>${eur(d.bonuses_cents)}</b></div>
+          <div class="card stat"><span>Palier versé</span><b>${eur(d.palier_cents||0)}</b></div>
           <div class="card stat"><span>Retraits payés</span><b>${eur(d.paid_out_cents)}</b></div>
           <div class="card stat"><span>Sommes dues aux utilisateurs</span><b>${eur(d.owed_cents)}</b></div>
           <div class="card stat"><span>Utilisateurs · Conversions en attente · Retraits en attente</span><b>${d.users} · ${d.pending_conversions} · ${d.pending_withdrawals}</b></div></div>
@@ -318,6 +343,9 @@ async function vAdmin(){
         <label>Trésorerie disponible (€)<input name="treasury_cents" type="number" step="1" value="${r.treasury_cents||0}"></label>
         <label>Seuil minimum de retrait (centimes)<input name="withdraw_min_cents" type="number" value="${r.withdraw_min_cents||500}"></label>
         <label>Moyens de retrait (séparés par des virgules)<input name="withdraw_methods" value="${esc(r.withdraw_methods||'')}"></label>
+        <h4>🎯 Palier de points (barre de progression)</h4>
+        <label>Points nécessaires pour débloquer la récompense<input name="palier_points" type="number" min="0" value="${r.palier_points||1500000}"></label>
+        <label>Récompense du palier (€)<input name="palier_reward_eur" type="number" step="0.01" min="0" value="${((+r.palier_reward_cents||2500)/100).toFixed(2)}"></label>
         <h4>Bonus de classement hebdomadaire (€)</h4>
         <label>1er<input name="bonus_weekly_1" type="number" step="1" value="${r.bonus_weekly_1||0}"></label><label>2e<input name="bonus_weekly_2" type="number" step="1" value="${r.bonus_weekly_2||0}"></label><label>3e<input name="bonus_weekly_3" type="number" step="1" value="${r.bonus_weekly_3||0}"></label>
         <h4>Bonus mensuel (€)</h4>
@@ -362,8 +390,8 @@ function bindAdminActions(redraw, gotoTab){ document.querySelectorAll('[data-got
   const fm=$('#f-mission'); if (fm) fm.onsubmit=async e=>{ e.preventDefault(); const f=new FormData(e.target);
     try{ await api('/api/admin/missions',{method:'POST',body:{title:f.get('title'),provider_id:+f.get('provider_id'),category_id:+f.get('category_id'),reward_cents:Math.round(+f.get('reward')*100),conditions:f.get('conditions')}}); PUB=null; redraw(); }catch(err){toast(err.message)} };
   const fs=$('#f-settings'); if (fs) fs.onsubmit=async e=>{ e.preventDefault(); const f=new FormData(e.target); const body={};
-    ['treasury_cents','withdraw_min_cents','bonus_weekly_1','bonus_weekly_2','bonus_weekly_3','bonus_monthly_1','bonus_monthly_2','bonus_monthly_3'].forEach(k=>body[k]=Math.round(+f.get(k)||0));
-    body.withdraw_methods=f.get('withdraw_methods'); body.require_verified=f.get('require_verified')==='on'?'1':'0';
+    ['treasury_cents','withdraw_min_cents','palier_points','bonus_weekly_1','bonus_weekly_2','bonus_weekly_3','bonus_monthly_1','bonus_monthly_2','bonus_monthly_3'].forEach(k=>body[k]=Math.round(+f.get(k)||0));
+    body.withdraw_methods=f.get('withdraw_methods'); body.require_verified=f.get('require_verified')==='on'?'1':'0'; body.palier_reward_cents=Math.round((+f.get('palier_reward_eur')||0)*100);
     try{ await api('/api/admin/settings',{method:'POST',body}); $('#set-result').innerHTML='<div class="alert">Paramètres enregistrés ✅</div>'; }catch(err){toast(err.message)} };
   const bw=$('#btn-bonus-weekly'), bm=$('#btn-bonus-monthly');
   const dist=async(type)=>{ try{ const r=await api('/api/admin/distribute-bonuses',{method:'POST',body:{period_type:type}}); $('#bonus-result').innerHTML=`<div class="alert">${esc(r.message)}</div>`; }catch(e){toast(e.message)} };

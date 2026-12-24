@@ -65,6 +65,9 @@ CREATE TABLE IF NOT EXISTS notifications(
  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, title TEXT NOT NULL, body TEXT DEFAULT '',
  is_read INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS palier_claims(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER UNIQUE NOT NULL, points INTEGER NOT NULL,
+ amount_cents INTEGER NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS support_messages(
  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, subject TEXT NOT NULL, message TEXT NOT NULL,
  status TEXT NOT NULL DEFAULT 'open', created_at INTEGER NOT NULL);
@@ -205,7 +208,7 @@ function validateConversion(conv, revenueCents) {
      dans l'environnement et qu'aucun administrateur n'existe encore. */
 function seed() {
   const defaults = { withdraw_min_cents: 500, withdraw_methods: 'PayPal,Virement bancaire', treasury_cents: 0, revenue_total_cents: 0,
-    bonus_weekly_1: 0, bonus_weekly_2: 0, bonus_weekly_3: 0, bonus_monthly_1: 0, bonus_monthly_2: 0, bonus_monthly_3: 0, require_verified: 0 };
+    bonus_weekly_1: 0, bonus_weekly_2: 0, bonus_weekly_3: 0, bonus_monthly_1: 0, bonus_monthly_2: 0, bonus_monthly_3: 0, require_verified: 0, palier_points: 1500000, palier_reward_cents: 2500 };
   for (const [k, v] of Object.entries(defaults)) if (getSetting(k, null) === null) setSetting(k, v);
   if (db.prepare('SELECT COUNT(*) c FROM categories').get().c === 0) {
     const cats = [
@@ -241,6 +244,14 @@ function makeSession(res, userId) {
 }
 const pubUser = (u) => u && ({ id: u.id, email: u.email, name: u.name, dob: u.dob, age: ageOf(u.dob), role: u.role, status: u.status, email_verified: !!u.email_verified,
   balance_cents: u.balance_cents, pending_cents: u.pending_cents, total_earned_cents: u.total_earned_cents, bonus_total_cents: u.bonus_total_cents, flagged: u.flagged });
+const totalPoints = (uid) => db.prepare("SELECT COALESCE(SUM(points),0) p FROM conversions WHERE user_id=? AND status='validated'").get(uid).p;
+function palierInfo(userId) {
+  const threshold = +getSetting('palier_points', 1500000), reward = +getSetting('palier_reward_cents', 2500);
+  const points = userId ? totalPoints(userId) : 0;
+  const claim = userId ? db.prepare('SELECT * FROM palier_claims WHERE user_id=?').get(userId) : null;
+  return { palier_points: threshold, palier_reward_cents: reward, points, progress_pct: threshold > 0 ? Math.min(100, Math.floor(points / threshold * 100)) : 0,
+    remaining: Math.max(0, threshold - points), claimed: !!claim, claimed_at: claim ? claim.created_at : null, can_claim: !!userId && points >= threshold && !claim && reward > 0 };
+}
 function periodStart(type) { const d = new Date(); if (type === 'monthly') return new Date(d.getFullYear(), d.getMonth(), 1).getTime(); return new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7)).getTime(); }
 function leaderboard(type) {
   const start = periodStart(type);
@@ -250,7 +261,7 @@ function leaderboard(type) {
 }
 function publicSettings() {
   return { withdraw_min_cents: +getSetting('withdraw_min_cents', 500), withdraw_methods: getSetting('withdraw_methods', 'PayPal,Virement bancaire').split(',').map(s => s.trim()).filter(Boolean),
-    bonus_weekly: [1, 2, 3].map(i => +getSetting('bonus_weekly_' + i, 0)), bonus_monthly: [1, 2, 3].map(i => +getSetting('bonus_monthly_' + i, 0)), require_verified: getSetting('require_verified', '0') === '1' };
+    bonus_weekly: [1, 2, 3].map(i => +getSetting('bonus_weekly_' + i, 0)), bonus_monthly: [1, 2, 3].map(i => +getSetting('bonus_monthly_' + i, 0)), require_verified: getSetting('require_verified', '0') === '1', palier_points: +getSetting('palier_points', 1500000), palier_reward_cents: +getSetting('palier_reward_cents', 2500) };
 }
 
 /* ---------------- API ---------------- */
@@ -337,7 +348,7 @@ async function api(req, res, url) {
     res.setHeader('Set-Cookie', 'tc_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax');
     return sendJson(res, 200, { ok: true });
   }
-  if (P === '/api/me' && M === 'GET') return sendJson(res, 200, { user: user ? pubUser(user) : null, settings: publicSettings() });
+  if (P === '/api/me' && M === 'GET') return sendJson(res, 200, { user: user ? { ...pubUser(user), points: totalPoints(user.id) } : null, settings: publicSettings(), palier: palierInfo(user ? user.id : null) });
   if (!user) return sendJson(res, 401, { error: 'Connexion requise.' });
   if (M === 'POST' && req.headers['x-takecash'] !== '1') return sendJson(res, 403, { error: 'Requête refusée (protection CSRF).' });
   if (user.status === 'banned') return sendJson(res, 403, { error: 'Compte suspendu.' });
@@ -383,9 +394,23 @@ async function api(req, res, url) {
     return sendJson(res, 200, { ok: true, message: 'Merci ! Votre mission est en vérification par un administrateur.' });
   }
 
+  if (P === '/api/palier/claim' && M === 'POST') {
+    const info = palierInfo(user.id);
+    if (info.claimed) return sendJson(res, 400, { error: 'Palier déjà réclamé.' });
+    if (info.points < info.palier_points) return sendJson(res, 400, { error: `Pas encore : il vous reste ${info.remaining.toLocaleString('fr-FR')} points.` });
+    if (!info.palier_reward_cents) return sendJson(res, 400, { error: 'Aucune récompense configurée pour ce palier.' });
+    const treasury = +getSetting('treasury_cents', 0);
+    if (treasury < info.palier_reward_cents) return sendJson(res, 200, { ok: true, deferred: true, message: 'Palier atteint ! La récompense sera versée dès que la trésorerie le permet — réessayez plus tard.' });
+    setSetting('treasury_cents', treasury - info.palier_reward_cents);
+    db.prepare('INSERT INTO palier_claims(user_id,points,amount_cents,created_at) VALUES(?,?,?,?)').run(user.id, info.points, info.palier_reward_cents, now());
+    ledger(user.id, 'palier', info.palier_reward_cents, `Palier ${info.palier_points.toLocaleString('fr-FR')} points atteint`, 'palier');
+    db.prepare('UPDATE users SET bonus_total_cents=bonus_total_cents+? WHERE id=?').run(info.palier_reward_cents, user.id);
+    notify(user.id, 'Palier atteint 🏆', `Vous avez atteint ${info.palier_points.toLocaleString('fr-FR')} points : +${eur(info.palier_reward_cents)} crédités !`);
+    return sendJson(res, 200, { ok: true, message: `Palier atteint 🏆 +${eur(info.palier_reward_cents)} crédités sur votre portefeuille.` });
+  }
   if (P === '/api/wallet' && M === 'GET') {
     const u = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
-    return sendJson(res, 200, { user: pubUser(u), settings: publicSettings(),
+    return sendJson(res, 200, { user: { ...pubUser(u), points: totalPoints(u.id) }, palier: palierInfo(u.id), settings: publicSettings(),
       transactions: db.prepare('SELECT * FROM transactions WHERE user_id=? ORDER BY id DESC LIMIT 100').all(user.id),
       withdrawals: db.prepare('SELECT * FROM withdrawals WHERE user_id=? ORDER BY id DESC LIMIT 50').all(user.id),
       conversions: db.prepare(`SELECT c.*, m.title, p.validation_mode FROM conversions c JOIN missions m ON m.id=c.mission_id JOIN providers p ON p.id=c.provider_id WHERE c.user_id=? ORDER BY c.id DESC LIMIT 50`).all(user.id) });
@@ -417,9 +442,10 @@ async function api(req, res, url) {
       const rewards = q("SELECT COALESCE(SUM(amount_cents),0) v FROM transactions WHERE kind='mission'");
       const bonuses = q("SELECT COALESCE(SUM(amount_cents),0) v FROM transactions WHERE kind='bonus'");
       const paidOut = q("SELECT COALESCE(SUM(amount_cents),0) v FROM withdrawals WHERE status='paid'");
+      const palierPaid = q("SELECT COALESCE(SUM(amount_cents),0) v FROM palier_claims");
       const owed = q('SELECT COALESCE(SUM(balance_cents),0) v FROM users');
       return sendJson(res, 200, { treasury_cents: treasury, revenue_cents: revenue, rewards_cents: rewards, bonuses_cents: bonuses, paid_out_cents: paidOut,
-        margin_cents: revenue - rewards - bonuses, owed_cents: owed, users: q('SELECT COUNT(*) v FROM users'),
+        margin_cents: revenue - rewards - bonuses - palierPaid, palier_cents: palierPaid, owed_cents: owed, users: q('SELECT COUNT(*) v FROM users'),
         pending_conversions: q("SELECT COUNT(*) v FROM conversions WHERE status='pending'"),
         pending_withdrawals: q("SELECT COUNT(*) v FROM withdrawals WHERE status='pending'"), providers_count: q('SELECT COUNT(*) v FROM providers'), missions_count: q('SELECT COUNT(*) v FROM missions'),
         flagged_users: q('SELECT COUNT(*) v FROM users WHERE flagged=1'),
