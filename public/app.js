@@ -64,7 +64,6 @@ async function vHome(){
  <div class="card center"><h3>2. Faites une mission</h3><p class="muted">Quelques minutes.</p></div>
  <div class="card center"><h3>3. Retirez vos gains</h3><p class="muted">Dès 5,00 €.</p></div>
  </div>
- ${palierBar({ palier_points: pub.settings.palier_points, palier_reward_cents: pub.settings.palier_reward_cents, points: ME ? (ME.points||0) : 0, progress_pct: ME && pub.settings.palier_points ? Math.min(100, Math.floor((ME.points||0)/pub.settings.palier_points*100)) : 0, remaining: Math.max(0, pub.settings.palier_points - (ME ? (ME.points||0) : 0)), claimed: false, can_claim: false })}
  ${missions.length ? `<h2 class="center">Missions du moment</h2><div class="grid g3">${missions.map(m=>`<div class="card mission-card"><div><span class="badge">Partenaire · ${esc(m.provider_name)}</span></div><h3>${esc(m.title)}</h3><div class="rowflex" style="justify-content:space-between;margin-top:auto"><span class="reward">${eur(m.reward_cents)}</span><a class="btn sm" href="#/missions">Voir</a></div></div>`).join('')}</div>` : ''}`;
 }
 async function vMissions(){
