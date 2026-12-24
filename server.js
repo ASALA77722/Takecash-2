@@ -505,6 +505,32 @@ async function api(req, res, url) {
       }
       return sendJson(res, 200, { ok: true });
     }
+    if (P === '/api/admin/wallet-transfer' && M === 'POST') {
+      const target = db.prepare('SELECT * FROM users WHERE id=?').get(+body.user_id);
+      const amount = Math.round(+body.amount_cents || 0);
+      const note = (body.note || 'Envoi de l\u2019administrateur').slice(0, 120);
+      if (!target) return sendJson(res, 404, { error: 'Utilisateur introuvable.' });
+      if (amount <= 0) return sendJson(res, 400, { error: 'Montant invalide.' });
+      const treasury = +getSetting('treasury_cents', 0);
+      if (body.direction === 'debit') {
+        if (amount > target.balance_cents) return sendJson(res, 400, { error: 'Solde insuffisant chez cet utilisateur (' + eur(target.balance_cents) + ').' });
+        ledger(target.id, 'admin_debit', -amount, 'Retrait par l\u2019administrateur : ' + note, 'admin');
+        setSetting('treasury_cents', treasury + amount);
+        notify(target.id, 'Montant débité', `${eur(amount)} débité de votre portefeuille : ${note}`);
+        audit(user.id, 'wallet_debit', `${eur(amount)} -> user ${target.id} : ${note}`);
+        return sendJson(res, 200, { ok: true, message: `${eur(amount)} débité du portefeuille de ${target.name}.`, balance_cents: db.prepare('SELECT balance_cents FROM users WHERE id=?').get(target.id).balance_cents });
+      }
+      if (treasury < amount) return sendJson(res, 400, { error: `Trésorerie insuffisante (${eur(treasury)}) : ajoutez d\u2019abord des fonds dans Paramètres.` });
+      setSetting('treasury_cents', treasury - amount);
+      db.prepare('UPDATE users SET total_earned_cents=total_earned_cents+? WHERE id=?').run(amount, target.id);
+      ledger(target.id, 'admin_credit', amount, 'Envoi de l\u2019administrateur : ' + note, 'admin');
+      notify(target.id, 'Argent reçu', `${eur(amount)} ont été ajoutés à votre portefeuille : ${note}`);
+      audit(user.id, 'wallet_credit', `${eur(amount)} -> user ${target.id} : ${note}`);
+      return sendJson(res, 200, { ok: true, message: `${eur(amount)} envoyés à ${target.name} ✔`, balance_cents: db.prepare('SELECT balance_cents FROM users WHERE id=?').get(target.id).balance_cents });
+    }
+    if (P === '/api/admin/wallet-transfers' && M === 'GET') {
+      return sendJson(res, 200, { items: db.prepare("SELECT t.*, u.email FROM transactions t JOIN users u ON u.id=t.user_id WHERE t.kind IN ('admin_credit','admin_debit') ORDER BY t.id DESC LIMIT 50").all() });
+    }
     if (P === '/api/admin/providers' && M === 'GET') return sendJson(res, 200, { items: db.prepare('SELECT * FROM providers ORDER BY id').all() });
     if (P === '/api/admin/providers' && M === 'POST' && body.slug) {
       if (!body.requires_cash_rewards) return sendJson(res, 400, { error: 'Fournisseur refusé : Takecash n\u2019intègre que des partenaires autorisant explicitement les récompenses en argent réel.' });

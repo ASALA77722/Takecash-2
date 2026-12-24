@@ -314,7 +314,19 @@ async function vAdmin(){
  bodyHtml = `<div class="card" style="overflow-x:auto"><table><tr><th>Email</th><th>Nom</th><th>Rôle</th><th>Statut</th><th>Solde</th><th>IP</th><th>Actions</th></tr>
  ${d.items.map(u=>`<tr><td>${esc(u.email)}${u.flagged?' ':''}</td><td>${esc(u.name)}<br><span class="small muted">${u.dob} · vérifié: ${u.email_verified?'oui':'non'}</span></td><td>${esc(u.role)}</td><td>${esc(u.status)}</td><td>${eur(u.balance_cents)}</td><td class="small">${esc(u.signup_ip)}</td>
  <td><div class="rowflex"><button class="btn sm ghost" data-u="${u.id}" data-a="toggle">${u.status==='active'?'Suspendre':'Réactiver'}</button><button class="btn sm ghost" data-u="${u.id}" data-a="flag">${u.flagged?'Retirer le drapeau':'Signaler'}</button>${u.email_verified?'':`<button class="btn sm ghost" data-u="${u.id}" data-a="verify">Vérifier l'email (manuel)</button>`}<button class="btn sm ghost" data-u="${u.id}" data-a="resetpw">Nouveau mot de passe</button></div></td></tr>`).join('')}</table></div>`;
- } else if (tab==='providers'){
+ } else if (tab==='wallet'){
+        const [u,t] = await Promise.all([api('/api/admin/users'), api('/api/admin/wallet-transfers')]);
+        bodyHtml = `<div class="grid g2"><form class="card" id="f-transfer"><h3>Envoyer de l'argent à un utilisateur</h3>
+        <p class="muted small">Le montant est prélevé de la trésorerie Takecash (Paramètres) et crédité sur le portefeuille de la personne. Elle pourra le retirer dès le seuil minimum atteint, depuis son espace Portefeuille.</p>
+        <label>Utilisateur<select name="user_id">${u.items.map(x=>`<option value="${x.id}">${esc(x.name)} (${esc(x.email)}) — solde ${eur(x.balance_cents)}</option>`).join('')}</select></label>
+        <label>Montant (€)<input name="amount" type="number" step="0.01" min="0.01" required></label>
+        <label>Motif (visible par l'utilisateur)<input name="note" maxlength="120" placeholder="Ex. Bonus bienvenue, remboursement…"></label>
+        <div class="rowflex"><button class="btn sm" name="dir" value="credit">Créditer le portefeuille</button><button class="btn sm danger" name="dir" value="debit">Débiter (retirer)</button></div>
+        <div id="t-result"></div></form>
+        <div class="card"><h3>Derniers envois de l'admin</h3>
+        ${t.items.map(x=>`<div class="notif"><div><strong>${x.amount_cents>=0?'+':'−'}${eur(Math.abs(x.amount_cents))}</strong> ${esc(x.email)}<br><span class="small muted">${esc(x.description)} · ${dateFR(x.created_at)}</span></div></div>`).join('') || '<p class="muted">Aucun envoi pour le moment.</p>'}
+        <p style="margin-top:12px"><button class="btn sm ghost" data-goto="withdrawals">Voir les demandes de retrait</button></p></div></div>`;
+      } else if (tab==='providers'){
         const [p,c] = await Promise.all([api('/api/admin/providers'), api('/api/admin/categories')]);
         const typeLabel = x => x.integration_type==='offerwall' ? 'Mur d\u2019offres' : x.integration_type==='api' ? 'API synchronisée' : x.validation_mode==='manuel' ? 'Missions (validation manuelle)' : 'Missions (postback)';
         bodyHtml = `<div class="grid g2"><div class="card"><h3>Fournisseurs publicitaires</h3><p class="muted small">Takecash accueille tous les types de partenaires (uniquement s\u2019ils autorisent explicitement les récompenses en argent réel) :<br>
@@ -390,7 +402,7 @@ async function vAdmin(){
  };
  $('#app').innerHTML = `<h1>Administration</h1>
  <div class="admin-grid"><div class="admin-menu">
- ${[['overview','Tableau de bord'],['users','Utilisateurs'],['providers','Fournisseurs et missions'],['missions','Missions'],['conversions','Conversions'],['withdrawals','Retraits et paiements'],['settings','Paramètres'],['audit','Journal']].map(t=>`<button data-tab="${t[0]}" class="${tab===t[0]?'active':''}">${t[1]}</button>`).join('')}
+ ${[['overview','Tableau de bord'],['users','Utilisateurs'],['wallet','Portefeuilles'],['providers','Fournisseurs et missions'],['missions','Missions'],['conversions','Conversions'],['withdrawals','Retraits et paiements'],['settings','Paramètres'],['audit','Journal']].map(t=>`<button data-tab="${t[0]}" class="${tab===t[0]?'active':''}">${t[1]}</button>`).join('')}
  </div><div id="admin-body"><p class="muted">Chargement…</p></div></div>`;
  document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{ tab=b.dataset.tab; sessionStorage.setItem('tc_admin_tab',tab); document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('active',x===b)); draw(); });
  draw();
@@ -418,7 +430,10 @@ function bindAdminActions(redraw, gotoTab){ document.querySelectorAll('[data-got
   document.querySelectorAll('[data-sync]').forEach(b=>b.onclick=async()=>{ b.disabled=true; b.textContent='Synchro…';
     try{ const r=await api('/api/admin/providers/'+b.dataset.sync+'/sync',{method:'POST',body:{}}); PUB=null; toast(r.message); redraw(); }
     catch(err){ toast(err.message); b.disabled=false; b.textContent='Synchroniser'; } });
- const fc=$('#f-cat'); if (fc) fc.onsubmit=async e=>{ e.preventDefault(); const f=new FormData(e.target);
+ const ft=$('#f-transfer'); if (ft) ft.onsubmit=async e=>{ e.preventDefault(); const fd=new FormData(e.target); const dir=(e.submitter && e.submitter.value) || 'credit';
+    try{ const r=await api('/api/admin/wallet-transfer',{method:'POST',body:{user_id:+fd.get('user_id'),amount_cents:Math.round(+fd.get('amount')*100),direction:dir,note:fd.get('note')}}); toast(r.message); draw(); }
+    catch(err){ $('#t-result').innerHTML=`<div class="alert err">${esc(err.message)}</div>`; } };
+  const fc=$('#f-cat'); if (fc) fc.onsubmit=async e=>{ e.preventDefault(); const f=new FormData(e.target);
  try{ await api('/api/admin/categories',{method:'POST',body:{name:f.get('name'),slug:f.get('slug')}}); PUB=null; redraw(); }catch(err){toast(err.message)} };
  const fm=$('#f-mission'); if (fm) fm.onsubmit=async e=>{ e.preventDefault(); const f=new FormData(e.target);
  try{ await api('/api/admin/missions',{method:'POST',body:{title:f.get('title'),provider_id:+f.get('provider_id'),category_id:+f.get('category_id'),reward_cents:Math.round(+f.get('reward')*100),conditions:f.get('conditions'),external_url:f.get('external_url')}}); PUB=null; redraw(); }catch(err){toast(err.message)} };
