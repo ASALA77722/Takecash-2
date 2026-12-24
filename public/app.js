@@ -438,5 +438,19 @@ async function route(){
 }
 $('#burger').onclick = ()=> $('#mainnav').classList.toggle('open');
 document.querySelectorAll('#mainnav a').forEach(a=>a.addEventListener('click',()=>$('#mainnav').classList.remove('open')));
+/* Onde lumineuse sur les boutons cliqués (retour tactile discret) */
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('.btn');
+  if (!b || b.disabled) return;
+  const r = b.getBoundingClientRect();
+  const d = Math.max(r.width, r.height) * 1.7;
+  const s = document.createElement('span');
+  s.className = 'ripple';
+  s.style.width = s.style.height = d + 'px';
+  s.style.left = (e.clientX - r.left) + 'px';
+  s.style.top = (e.clientY - r.top) + 'px';
+  b.appendChild(s);
+  setTimeout(() => s.remove(), 600);
+});
 window.addEventListener('hashchange', route);
 (async()=>{ await refreshMe(); route(); })();

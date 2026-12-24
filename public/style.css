@@ -222,3 +222,13 @@ input,select,textarea{transition:border-color .15s,box-shadow .15s}
 @media (prefers-reduced-motion: reduce){
   *,*::before,*::after{animation:none!important;transition:none!important}
 }
+
+/* Retour tactile des boutons : enfoncement bref + onde lumineuse au clic */
+.btn{transition:transform .12s ease,box-shadow .15s ease,background .15s ease,filter .12s ease}
+.btn:active{transform:scale(.96) translateY(1px);filter:brightness(.94);box-shadow:0 2px 8px rgba(255,255,255,.10)}
+.btn.ghost:active,.btn.danger:active{filter:brightness(1.25)}
+.tab:active,.admin-menu button:active{transform:scale(.96)}
+.admin-menu button,.tab{transition:transform .12s ease,background .15s ease,color .15s ease}
+.ripple{position:absolute;border-radius:50%;pointer-events:none;background:radial-gradient(circle,rgba(255,255,255,.55) 0%,rgba(255,255,255,0) 68%);transform:translate(-50%,-50%) scale(0);animation:ripple .55s ease-out forwards;z-index:2}
+.btn.ghost .ripple,.btn.danger .ripple{background:radial-gradient(circle,rgba(255,255,255,.28) 0%,rgba(255,255,255,0) 68%)}
+@keyframes ripple{to{transform:translate(-50%,-50%) scale(1);opacity:0}}
