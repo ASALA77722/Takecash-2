@@ -302,3 +302,21 @@ input,select,textarea{transition:border-color .15s,box-shadow .15s}
 .pod.first .place{background:linear-gradient(145deg,#e6ebf2,#9aa3b2)}
 .progress>i{background:linear-gradient(90deg,#7d8aa0,#dbe2ec,#7d8aa0)}
 .logo-svg stop:first-child{stop-color:#e8ecf2}
+
+/* ===== Haut de page corrigé : logo d'un seul tenant, menu mobile propre ===== */
+.logo-text{white-space:nowrap}
+nav#mainnav a.btn{color:#0c0e11}
+nav#mainnav a.btn:hover{color:#0c0e11}
+@media (max-width:760px){
+  nav#mainnav.open{
+    top:100%;left:0;right:0;align-items:stretch;gap:0;
+    background:#101216;border-bottom:1px solid var(--line);
+    box-shadow:0 18px 34px rgba(0,0,0,.55);padding:10px 20px 16px;z-index:60;
+  }
+  nav#mainnav.open a{padding:12px 4px;border-bottom:1px solid var(--line);font-size:16px}
+  nav#mainnav.open a.btn{border-bottom:0}
+  #nav-auth{display:flex;flex-direction:column;gap:10px;padding-top:14px}
+  #nav-auth a{border-bottom:0!important;text-align:center;padding:10px 4px}
+  #nav-auth .btn{padding:12px 18px}
+  .balance-pill{display:block;text-align:center}
+}
