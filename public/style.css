@@ -320,3 +320,13 @@ nav#mainnav a.btn:hover{color:#0c0e11}
   #nav-auth .btn{padding:12px 18px}
   .balance-pill{display:block;text-align:center}
 }
+
+/* Menu mobile : le panneau pousse le contenu au lieu de se superposer */
+@media (max-width:760px){
+  .topbar{flex-wrap:wrap}
+  nav#mainnav.open{
+    position:static;order:3;flex-basis:100%;top:auto;left:auto;right:auto;
+    border-top:1px solid var(--line);border-bottom:0;margin-top:10px;padding:6px 0 4px;
+    box-shadow:none;background:transparent;
+  }
+}

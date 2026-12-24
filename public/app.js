@@ -15,7 +15,7 @@ function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.add('sh
 async function refreshMe(){ try { const d = await api('/api/me'); ME = d.user; SETTINGS = d.settings || {}; renderNav(); } catch { ME=null; renderNav(); } }
 function renderNav(){
  $('#nav-auth').innerHTML = ME
- ? `<a class="balance-pill" href="#/dashboard">${eur(ME.balance_cents)}</a><a href="#/portefeuille">Portefeuille</a>${ME.role==='admin'?'<a href="#/admin">Admin</a>':''}<a href="#/profil">${esc(ME.name)}</a>`
+ ? `<a class="balance-pill" href="#/dashboard">${eur(ME.balance_cents)}</a>${ME.role==='admin'?'<a href="#/admin">Admin</a>':''}<a href="#/profil">${esc(ME.name)}</a>`
  : `<a href="#/connexion">Connexion</a><a class="btn sm" href="#/inscription">Inscription gratuite</a>`;
 }
 async function getPublic(){ if (!PUB) PUB = await api('/api/public'); return PUB; }
