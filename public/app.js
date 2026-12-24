@@ -438,19 +438,19 @@ async function route(){
 }
 $('#burger').onclick = ()=> $('#mainnav').classList.toggle('open');
 document.querySelectorAll('#mainnav a').forEach(a=>a.addEventListener('click',()=>$('#mainnav').classList.remove('open')));
-/* Onde lumineuse sur les boutons cliqués (retour tactile discret) */
+/* Onde lumineuse globale au clic sur un bouton : fixée à la page, elle reste visible même si la page change juste après le clic */
 document.addEventListener('click', (e) => {
   const b = e.target.closest('.btn');
-  if (!b || b.disabled) return;
+  if (!b) return;
   const r = b.getBoundingClientRect();
-  const d = Math.max(r.width, r.height) * 1.7;
+  const d = Math.max(r.width, r.height) * 2.4;
   const s = document.createElement('span');
-  s.className = 'ripple';
+  s.className = 'ripple-fixed';
   s.style.width = s.style.height = d + 'px';
-  s.style.left = (e.clientX - r.left) + 'px';
-  s.style.top = (e.clientY - r.top) + 'px';
-  b.appendChild(s);
-  setTimeout(() => s.remove(), 600);
+  s.style.left = e.clientX + 'px';
+  s.style.top = e.clientY + 'px';
+  document.body.appendChild(s);
+  setTimeout(() => s.remove(), 700);
 });
 window.addEventListener('hashchange', route);
 (async()=>{ await refreshMe(); route(); })();
