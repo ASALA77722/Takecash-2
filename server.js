@@ -270,7 +270,8 @@ function rateLimited(key, max, windowMs) { const t = now(); const a = (rate.get(
 function readBody(req) { return new Promise((res, rej) => { let d = ''; req.on('data', c => { d += c; if (d.length > 1e6) req.destroy(); }); req.on('end', () => { try { res(d ? JSON.parse(d) : {}); } catch { res({}); } }); req.on('error', rej); }); }
 function sendJson(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); }
 function cookieUser(req) {
-  const m = (req.headers.cookie || '').match(/tc_session=([a-f0-9]+)/); if (!m) return null;
+  const auth = (req.headers.authorization || '').match(/^Bearer ([a-f0-9]+)$/i);
+  const m = auth || (req.headers.cookie || '').match(/tc_session=([a-f0-9]+)/); if (!m) return null;
   const s = db.prepare('SELECT user_id, expires FROM sessions WHERE token_hash=?').get(sha(m[1]));
   if (!s || s.expires < now()) return null;
   return db.prepare('SELECT * FROM users WHERE id=?').get(s.user_id) || null;
@@ -279,6 +280,7 @@ function makeSession(res, userId) {
   const tok = uid(32);
   db.prepare('INSERT INTO sessions(token_hash,user_id,expires) VALUES(?,?,?)').run(sha(tok), userId, now() + 7 * 86400e3);
   res.setHeader('Set-Cookie', `tc_session=${tok}; HttpOnly; Path=/; Max-Age=${7 * 86400}; SameSite=Lax`);
+  return tok;
 }
 const pubUser = (u) => u && ({ id: u.id, email: u.email, name: u.name, dob: u.dob, age: ageOf(u.dob), role: u.role, status: u.status, email_verified: !!u.email_verified,
   balance_cents: u.balance_cents, pending_cents: u.pending_cents, total_earned_cents: u.total_earned_cents, bonus_total_cents: u.bonus_total_cents, flagged: u.flagged });
@@ -338,13 +340,13 @@ async function api(req, res, url) {
     const role = isFirst ? 'admin' : 'user';
     const id = db.prepare('INSERT INTO users(email,password_hash,name,dob,role,verify_token,signup_ip,device_id,flagged,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
       .run(email.toLowerCase(), hashPw(password), (name || 'Utilisateur').slice(0, 60), dob, role, token, ip, device_id || '', flagged, now()).lastInsertRowid;
-    makeSession(res, id);
+    const sessionToken = makeSession(res, id);
     notify(id, 'Bienvenue sur Takecash', 'Vérifiez votre email pour activer les récompenses.');
     let mailSent = false;
     try { mailSent = await sendMail(email.toLowerCase(), 'Vérifiez votre email Takecash',
       'Bonjour,\r\n\r\nConfirmez votre adresse email pour activer les récompenses Takecash :\r\n' + APP_BASE + '/#/verify/' + token + '\r\n\r\nSi vous n\u2019êtes pas à l\u2019origine de cette inscription, ignorez cet email.'); }
     catch (e) { console.error('[Takecash] Échec envoi email de vérification:', e.message); }
-    return sendJson(res, 201, { ok: true, mail_sent: mailSent, flagged: !!flagged, is_first_admin: isFirst, user: pubUser(db.prepare('SELECT * FROM users WHERE id=?').get(id)),
+    return sendJson(res, 201, { ok: true, token: sessionToken, mail_sent: mailSent, flagged: !!flagged, is_first_admin: isFirst, user: pubUser(db.prepare('SELECT * FROM users WHERE id=?').get(id)),
       message: isFirst ? 'Compte administrateur créé Vous êtes connecté.' : mailSent ? 'Compte créé Un email de vérification vient de vous être envoyé.' : 'Compte créé Vous êtes connecté, bienvenue !' });
   }
   if (P === '/api/auth/verify' && M === 'POST') {
@@ -375,14 +377,12 @@ async function api(req, res, url) {
     const u = db.prepare('SELECT * FROM users WHERE email=?').get((body.email || '').toLowerCase());
     if (!u || !checkPw(body.password || '', u.password_hash)) return sendJson(res, 401, { error: 'Email ou mot de passe incorrect.' });
     if (u.status === 'banned') return sendJson(res, 403, { error: 'Compte suspendu. Contactez l\u2019assistance.' });
-    const tok = uid(32);
-    db.prepare('INSERT INTO sessions(token_hash,user_id,expires) VALUES(?,?,?)').run(sha(tok), u.id, now() + 7 * 86400e3);
+    const tok = makeSession(res, u.id);
     db.prepare('UPDATE users SET last_login_at=? WHERE id=?').run(now(), u.id);
-    res.setHeader('Set-Cookie', `tc_session=${tok}; HttpOnly; Path=/; Max-Age=${7 * 86400}; SameSite=Lax`);
-    return sendJson(res, 200, { ok: true, user: pubUser(u) });
+    return sendJson(res, 200, { ok: true, user: pubUser(u), token: tok });
   }
   if (P === '/api/auth/logout' && M === 'POST') {
-    const m = (req.headers.cookie || '').match(/tc_session=([a-f0-9]+)/);
+    const m = (req.headers.authorization || '').match(/^Bearer ([a-f0-9]+)$/i) || (req.headers.cookie || '').match(/tc_session=([a-f0-9]+)/);
     if (m) db.prepare('DELETE FROM sessions WHERE token_hash=?').run(sha(m[1]));
     res.setHeader('Set-Cookie', 'tc_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax');
     return sendJson(res, 200, { ok: true });

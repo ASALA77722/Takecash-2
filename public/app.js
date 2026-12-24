@@ -6,7 +6,7 @@ const fmtPts = n => (n||0).toLocaleString('fr-FR');
 const dateFR = t => t ? new Date(+t).toLocaleDateString('fr-FR', {day:'2-digit',month:'short',year:'numeric'}) : '—';
 let ME = null, PUB = null, SETTINGS = {};
 async function api(path, opts={}) {
- const r = await fetch(path, { credentials: 'include', headers: {'Content-Type':'application/json', ...(opts.method==='POST'?{'X-Takecash':'1'}:{})}, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
+ const r = await fetch(path, { credentials: 'include', headers: {'Content-Type':'application/json', ...(localStorage.getItem('tc_token')?{Authorization:'Bearer '+localStorage.getItem('tc_token')}:{}), ...(opts.method==='POST'?{'X-Takecash':'1'}:{})}, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
  const d = await r.json().catch(()=>({}));
  if (!r.ok) throw new Error(d.error || 'Erreur réseau');
  return d;
@@ -147,7 +147,7 @@ function vRegister(){
  e.preventDefault(); const f = new FormData(e.target);
  let device = localStorage.getItem('tc_device'); if (!device){ device = Math.random().toString(36).slice(2)+Date.now(); localStorage.setItem('tc_device',device); }
  try{ const r = await api('/api/auth/register',{method:'POST',body:{name:f.get('name'),email:f.get('email'),password:f.get('password'),dob:f.get('dob'),accept_terms:f.get('accept')==='on',device_id:device}});
- await refreshMe(); toast(r.message); location.hash = r.user && r.user.role==='admin' ? '#/admin' : '#/dashboard'; route(); return;
+ if(r.token) localStorage.setItem('tc_token', r.token); await refreshMe(); toast(r.message); location.hash = r.user && r.user.role==='admin' ? '#/admin' : '#/dashboard'; route(); return;
  }catch(err){ $('#reg-result').innerHTML = `<div class="alert err">${esc(err.message)}</div>`; }
  };
 }
@@ -158,7 +158,7 @@ function vLogin(){
  <p class="small"><a href="#/reset">Mot de passe oublié ?</a></p>
  <p class="muted small center">Pas encore de compte ? <a href="#/inscription">S'inscrire</a></p></div>`;
  $('#f-login').onsubmit = async e=>{ e.preventDefault(); const f=new FormData(e.target);
-    try{ const r = await api('/api/auth/login',{method:'POST',body:{email:f.get('email'),password:f.get('password')}}); ME = r.user; await refreshMe(); if (!ME) ME = r.user; renderNav(); toast('Bienvenue'); location.hash = ME && ME.role==='admin' ? '#/admin' : '#/dashboard'; route(); }
+    try{ const r = await api('/api/auth/login',{method:'POST',body:{email:f.get('email'),password:f.get('password')}}); ME = r.user; if(r.token) localStorage.setItem('tc_token', r.token); await refreshMe(); if (!ME) ME = r.user; renderNav(); toast('Bienvenue'); location.hash = ME && ME.role==='admin' ? '#/admin' : '#/dashboard'; route(); }
  catch(err){ $('#login-result').innerHTML = `<div class="alert err">${esc(err.message)}</div>`; } };
 }
 function vReset(initialToken){
@@ -269,9 +269,9 @@ function vProfile(){
  $('#f-profile').onsubmit = async e=>{ e.preventDefault(); const f=new FormData(e.target);
  try{ await api('/api/profile',{method:'POST',body:{name:f.get('name')}}); await refreshMe(); toast('Profil mis à jour '); }catch(err){toast(err.message)} };
  $('#f-password').onsubmit = async e=>{ e.preventDefault(); const fd=new FormData(e.target);
- try{ const r=await api('/api/change-password',{method:'POST',body:{current:fd.get('current'),password:fd.get('password')}}); ME=null; renderNav(); toast(r.message); location.hash='#/connexion'; route(); }
+ try{ const r=await api('/api/change-password',{method:'POST',body:{current:fd.get('current'),password:fd.get('password')}}); localStorage.removeItem('tc_token'); ME=null; renderNav(); toast(r.message); location.hash='#/connexion'; route(); }
  catch(err){ $('#pw-result').innerHTML=`<div class="alert err">${esc(err.message)}</div>`; } };
- $('#btn-logout').onclick = async()=>{ await api('/api/auth/logout',{method:'POST',body:{}}); ME=null; renderNav(); location.hash='#/'; route(); };
+ $('#btn-logout').onclick = async()=>{ localStorage.removeItem('tc_token'); await api('/api/auth/logout',{method:'POST',body:{}}); ME=null; renderNav(); location.hash='#/'; route(); };
 }
 async function vSupport(){
  $('#app').innerHTML = `<h1>Assistance</h1>
