@@ -238,3 +238,45 @@ input,select,textarea{transition:border-color .15s,box-shadow .15s}
 .btn.ghost:active,.btn.danger:active{filter:brightness(1.4)}
 .ripple-fixed{position:fixed;z-index:9999;border-radius:50%;pointer-events:none;background:radial-gradient(circle,rgba(255,255,255,.55) 0%,rgba(255,255,255,.18) 45%,rgba(255,255,255,0) 68%);transform:translate(-50%,-50%) scale(.15);opacity:1;animation:rippleFixed .65s ease-out forwards}
 @keyframes rippleFixed{to{transform:translate(-50%,-50%) scale(1);opacity:0}}
+
+/* Boutons décollés du fond : profondeur, ombre portée, bord marqué */
+.btn{
+  background:linear-gradient(180deg,#ffffff 0%,#dbe2ec 55%,#b9c3d2 100%);
+  border:1px solid rgba(255,255,255,.55);
+  box-shadow:0 10px 24px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.85),inset 0 -3px 0 rgba(15,23,42,.22);
+}
+.btn:hover{
+  background:linear-gradient(180deg,#ffffff 0%,#e6ecf4 55%,#c4cede 100%);
+  transform:translateY(-2px);
+  box-shadow:0 16px 34px rgba(0,0,0,.60),0 3px 8px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.9),inset 0 -3px 0 rgba(15,23,42,.20);
+}
+.btn:active{
+  transform:translateY(1px) scale(.97);
+  box-shadow:0 3px 8px rgba(0,0,0,.5),inset 0 2px 5px rgba(15,23,42,.25),inset 0 -1px 0 rgba(255,255,255,.4);
+}
+.btn.ghost{
+  background:linear-gradient(180deg,#2b323d,#1d232c);
+  border:1px solid #4a5464;
+  box-shadow:0 8px 20px rgba(0,0,0,.50),inset 0 1px 0 rgba(255,255,255,.14),inset 0 -2px 0 rgba(0,0,0,.35);
+}
+.btn.ghost:hover{
+  background:linear-gradient(180deg,#343d4a,#232a35);
+  transform:translateY(-2px);
+  box-shadow:0 14px 28px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -2px 0 rgba(0,0,0,.35);
+}
+.btn.ghost:active{
+  transform:translateY(1px) scale(.97);
+  box-shadow:0 2px 6px rgba(0,0,0,.5),inset 0 2px 5px rgba(0,0,0,.4);
+}
+.btn.gold{
+  background:linear-gradient(180deg,#ffffff 0%,#dbe2ec 55%,#b9c3d2 100%);
+  border:1px solid rgba(255,255,255,.55);
+  box-shadow:0 10px 24px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.85),inset 0 -3px 0 rgba(15,23,42,.22);
+}
+.btn.danger{
+  background:linear-gradient(180deg,#2b2226,#1e181b);
+  border:1px solid #5a3434;
+  box-shadow:0 8px 20px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.10),inset 0 -2px 0 rgba(0,0,0,.4);
+}
+.btn.danger:hover{background:linear-gradient(180deg,#38262a,#241a1e);transform:translateY(-2px)}
+.btn:focus-visible{outline:2px solid #fff;outline-offset:2px}
