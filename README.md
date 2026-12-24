@@ -2,7 +2,7 @@
 
 Plateforme de récompenses en euros : les utilisateurs gagnent des euros en réalisant des missions
 proposées par des partenaires publicitaires (vidéos, sondages, jeux & applications, visites de sites,
-inscriptions/offres). Frontend français (sombre, accents verts, responsive), backend Node.js sans
+inscriptions/offres). Frontend français (sombre monochrome argenté, responsive), backend Node.js sans
 dépendance, base SQLite intégrée.
 
 **Aucune donnée fictive** : la base démarre vide (aucun utilisateur, fournisseur, mission ni argent
@@ -31,10 +31,38 @@ puis demandent un retrait ; vous payez (PayPal/virement) et marquez « payé » 
 | Variable | Rôle |
 |---|---|
 | `PORT`, `DATABASE_PATH` | Port / emplacement de la base |
+| `APP_URL` | URL publique HTTPS du site (liens email, cookies `Secure`) — **obligatoire en production** |
+| `TRUST_PROXY=1` | Uniquement derrière un proxy HTTPS de confiance : IP réelle des visiteurs, HSTS |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Créer un admin au démarrage (sinon, le 1er compte inscrit le devient) |
 | `APP_URL` | URL publique utilisée dans les liens email |
 | `SMTP_HOST/PORT/USER/PASS`, `MAIL_FROM` ou `MAIL_WEBHOOK_URL` | Emails réels de vérification/réinitialisation. Sans messagerie : aucun email n'est simulé, l'admin vérifie les comptes et définit les mots de passe manuellement |
 | `require_verified` (admin → Paramètres) | Exiger l'email vérifié avant les missions — désactivé par défaut |
+
+## Publication en production — checklist
+
+Avant d'ouvrir le site au public, vérifiez chaque point :
+
+1. **HTTPS obligatoire** : placez le site derrière un reverse-proxy HTTPS (ou un hébergeur
+   avec TLS), définissez `APP_URL=https://votredomaine.fr` et `TRUST_PROXY=1`.
+2. **Base persistante** : `DATABASE_PATH` sur un volume/disque durable, avec sauvegardes
+   régulières de `data.db` (une base sur stockage éphémère serait perdue à chaque redéploiement).
+3. **Compte administrateur** : définissez `ADMIN_EMAIL` / `ADMIN_PASSWORD` (mot de passe long
+   et unique) **avant** la première ouverture publique — sinon le premier compte inscrit
+   devient administrateur. Changez tout mot de passe communiqué en clair dès la première connexion.
+4. **Messagerie réelle** : configurez SMTP ou `MAIL_WEBHOOK_URL` (voir `.env.example`) ;
+   sans messagerie, vérification email et réinitialisation de mot de passe sont impossibles
+   pour les utilisateurs (l'admin garde des voies manuelles de secours).
+5. **Mentions légales** : renseignez Éditeur, Adresse, Email et Hébergeur dans
+   Administration → Paramètres → « Mentions légales » (obligatoire en France avant
+   toute exploitation commerciale) et relisez la politique de confidentialité.
+6. **Fournisseurs & trésorerie** : n'activez que des partenaires dont le contrat autorise
+   explicitement les récompenses en argent réel ; alimentez une trésorerie réelle dans
+   Paramètres (aucun crédit n'est versé au-delà des fonds déclarés) ; ne promettez aucun
+   paiement tant que vos contrats partenaires et moyens de retrait ne sont pas validés.
+7. **Tests** : lancez `npm test` (parcours complet sur base temporaire) avant chaque déploiement.
+
+Déploiement Docker : `docker build -t takecash .` puis
+`docker run -p 3000:3000 -v takecash-data:/app/data -e APP_URL=https://votredomaine.fr -e TRUST_PROXY=1 takecash`.
 
 ## Intégrer n'importe quel fournisseur
 
@@ -61,12 +89,12 @@ Liens de tracking : les missions acceptent les macros `{user_id}`, `{subid}`, `{
 
 ## Sécurité & conformité
 
-- Mots de passe hachés (scrypt), sessions HttpOnly, CSRF par en-tête, rate-limiting.
+- Mots de passe hachés (scrypt), sessions HttpOnly (+ jeton Bearer pour mobile/iframe), CSRF par en-tête, rate-limiting, en-têtes de sécurité (CSP, nosniff…), jetons de vérification/réinitialisation hachés et à usage unique, révocation des sessions après réinitialisation/changement de mot de passe.
 - Âge 18+ vérifié à l'inscription ; vérification email et réinitialisation par liens réels envoyés par email.
 - Anti multi-comptes (signalement IP/appareil répétés), rôles user/admin, journal d'audit admin.
 - Changement de mot de passe connecté (révoque toutes les sessions).
-- Pages légales : les coordonnées de l'éditeur et de l'hébergeur doivent être publiées dans
-  « Mentions légales » avant exploitation commerciale.
+- Pages légales alimentées depuis Administration → Paramètres (éditeur, adresse, contact, hébergeur).
+- RGPD en libre-service : export des données et suppression du compte depuis le profil.
 
 ## Pages
 

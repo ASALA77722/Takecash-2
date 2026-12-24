@@ -11,7 +11,8 @@ const net = require('node:net');
 const tls = require('node:tls');
 
 const PORT = process.env.PORT || 3000;
-const HOST = '0.0.0.0';
+const HOST = process.env.HOST || '0.0.0.0';
+const TRUST_PROXY = process.env.TRUST_PROXY === '1'; // à activer uniquement derrière un proxy de confiance (HTTPS)
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DB_PATH = process.env.DATABASE_PATH || path.join(__dirname, 'data.db');
 const db = new DatabaseSync(DB_PATH);
@@ -177,7 +178,7 @@ async function sendMailSMTP(to, subject, text) {
 }
 async function sendMail(to, subject, text) {
   if (process.env.MAIL_WEBHOOK_URL) {
-    const r = await fetch(process.env.MAIL_WEBHOOK_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: process.env.MAIL_FROM || 'no-reply@takecash', to, subject, text }) });
+    const r = await fetch(process.env.MAIL_WEBHOOK_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15000), body: JSON.stringify({ from: process.env.MAIL_FROM || 'no-reply@takecash', to, subject, text }) });
     if (!r.ok) throw new Error('Relais email HTTP ' + r.status);
     return true;
   }
@@ -192,10 +193,33 @@ function ledger(userId, kind, amount, desc, ref = '') {
   db.prepare('INSERT INTO transactions(user_id,kind,amount_cents,balance_after,description,ref,created_at) VALUES(?,?,?,?,?,?,?)').run(userId, kind, amount, after, desc, ref, now());
   return after;
 }
-function ageOf(dob) { if (!dob) return 0; const d = new Date(dob), t = new Date(); let a = t.getFullYear() - d.getFullYear(); if (t < new Date(t.getFullYear(), d.getMonth(), d.getDate())) a--; return a; }
+function ageOf(dob) {
+  if (!dob || !/^\d{4}-\d{2}-\d{2}$/.test(String(dob))) return -1;
+  const d = new Date(String(dob) + 'T00:00:00'), t = new Date();
+  if (isNaN(d.getTime())) return -1;
+  let a = t.getFullYear() - d.getFullYear();
+  if (t < new Date(t.getFullYear(), d.getMonth(), d.getDate())) a--;
+  return a;
+}
+const str = (v, max = 10000) => (v === null || v === undefined ? '' : String(v)).slice(0, max);
+function clientIp(req) {
+  let ip = '';
+  if (TRUST_PROXY) ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  if (!ip) ip = req.socket.remoteAddress || '';
+  return ip.replace(/^::ffff:/, '');
+}
+function isHttpsReq(req) {
+  if (req && TRUST_PROXY && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https') return true;
+  return (typeof APP_BASE === 'string' && APP_BASE.startsWith('https://'));
+}
+function validHttpUrl(u) {
+  if (!u) return true;
+  try { const x = new URL(u); return x.protocol === 'http:' || x.protocol === 'https:'; } catch { return false; }
+}
 
 /* Récompense différée : la trésorerie doit couvrir la promesse avant tout crédit. */
 function validateConversion(conv, revenueCents) {
+  revenueCents = Math.max(0, Math.round(+revenueCents || 0));
   const treasury = parseInt(getSetting('treasury_cents', '0'), 10);
   if (treasury < conv.reward_cents) {
     db.prepare("UPDATE conversions SET status='pending', note='Trésorerie insuffisante : crédit différé (protection Takecash)' WHERE id=?").run(conv.id);
@@ -241,24 +265,26 @@ seed();
    d'objets {id, title, description?, reward_cents|payout (en centimes ou €), duration?, conditions?, url?, category?}. */
 async function syncProviderOffers(prov) {
   if (!prov.api_url) throw new Error('Aucune URL API configurée pour ce fournisseur.');
-  const res = await fetch(prov.api_url, { headers: { Accept: 'application/json', ...(prov.api_key ? { Authorization: 'Bearer ' + prov.api_key } : {}) } });
+  if (!validHttpUrl(prov.api_url)) throw new Error('URL API invalide (http/https requis).');
+  const res = await fetch(prov.api_url, { headers: { Accept: 'application/json', ...(prov.api_key ? { Authorization: 'Bearer ' + prov.api_key } : {}) }, signal: AbortSignal.timeout(20000) });
   if (!res.ok) throw new Error('API du fournisseur : HTTP ' + res.status);
   const data = await res.json();
-  const offers = Array.isArray(data) ? data : (data.offers || data.data || data.results || []);
+  const offers = (Array.isArray(data) ? data : (data.offers || data.data || data.results || [])).slice(0, 5000);
   const catBySlug = (slug) => db.prepare('SELECT id FROM categories WHERE slug=?').get(slug || '');
   let count = 0;
   for (const o of offers) {
     const extId = String(o.id || o.external_id || o.offer_id || '');
     if (!extId || !o.title) continue;
-    const reward = Math.round(o.reward_cents ?? o.payout_cents ?? ((o.payout_eur ?? o.reward_eur ?? o.payout ?? o.reward ?? 0) * 100));
+    const reward = Math.max(0, Math.round(o.reward_cents ?? o.payout_cents ?? ((o.payout_eur ?? o.reward_eur ?? o.payout ?? o.reward ?? 0) * 100)));
     if (!reward) continue;
+    const offerUrl = str(o.url || o.external_url || '', 2000); if (!validHttpUrl(offerUrl)) continue;
     const cat = catBySlug(o.category) || catBySlug(prov.kind) || catBySlug('offres') || db.prepare('SELECT id FROM categories ORDER BY sort LIMIT 1').get();
     if (!cat) continue;
     const existing = db.prepare('SELECT id FROM missions WHERE provider_id=? AND external_id=?').get(prov.id, extId);
     if (existing) db.prepare('UPDATE missions SET title=?, description=?, reward_cents=?, points=?, conditions=?, duration=?, external_url=?, category_id=?, enabled=1 WHERE id=?')
-      .run(o.title, o.description || '', reward, reward, o.conditions || '', o.duration || '', o.url || o.external_url || '', cat.id, existing.id);
+      .run(str(o.title,160), str(o.description,2000), reward, reward, str(o.conditions,1000), str(o.duration,80), offerUrl, cat.id, existing.id);
     else db.prepare('INSERT INTO missions(provider_id,category_id,title,description,reward_cents,points,conditions,duration,external_url,external_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
-      .run(prov.id, cat.id, o.title, o.description || '', reward, reward, o.conditions || '', o.duration || '', o.url || o.external_url || '', extId, now());
+      .run(prov.id, cat.id, str(o.title,160), str(o.description,2000), reward, reward, str(o.conditions,1000), str(o.duration,80), offerUrl, extId, now());
     count++;
   }
   return count;
@@ -266,23 +292,56 @@ async function syncProviderOffers(prov) {
 
 /* ---------------- HTTP helpers ---------------- */
 const rate = new Map();
-function rateLimited(key, max, windowMs) { const t = now(); const a = (rate.get(key) || []).filter(x => t - x < windowMs); a.push(t); rate.set(key, a); return a.length > max; }
-function readBody(req) { return new Promise((res, rej) => { let d = ''; req.on('data', c => { d += c; if (d.length > 1e6) req.destroy(); }); req.on('end', () => { try { res(d ? JSON.parse(d) : {}); } catch { res({}); } }); req.on('error', rej); }); }
-function sendJson(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); }
+function rateLimited(key, max, windowMs) {
+  const t = now(); const a = (rate.get(key) || []).filter(x => t - x < windowMs); a.push(t); rate.set(key, a);
+  if (rate.size > 5000) for (const [k, v] of rate) if (!v.length || t - v[v.length - 1] > windowMs) rate.delete(k);
+  return a.length > max;
+}
+function readBody(req) {
+  return new Promise((res, rej) => {
+    let d = '', tooBig = false;
+    req.on('data', c => { if (tooBig) return; d += c; if (d.length > 1e6) { tooBig = true; d = ''; } });
+    req.on('end', () => {
+      if (tooBig) { const e = new Error('Corps de requête trop volumineux.'); e.code = 'PAYLOAD_TOO_LARGE'; return rej(e); }
+      try { const v = d ? JSON.parse(d) : {}; res(v && typeof v === 'object' && !Array.isArray(v) ? v : {}); } catch { res({}); }
+    });
+    req.on('error', rej);
+  });
+}
+/* En-têtes de sécurité appliqués à toutes les réponses (pages, API, fichiers).
+   Pas de X-Frame-Options restrictif : le mur d'offres partenaire est intégré en iframe. */
+function securityHeaders(req) {
+  const h = {
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src https: http:; font-src 'self' data:; base-uri 'self'; form-action 'self'; object-src 'none'",
+  };
+  if (isHttpsReq(req)) h['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
+  return h;
+}
+function sendJson(res, code, obj, req) { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...securityHeaders(req) }); res.end(JSON.stringify(obj)); }
 function cookieUser(req) {
   const auth = (req.headers.authorization || '').match(/^Bearer ([a-f0-9]+)$/i);
   const m = auth || (req.headers.cookie || '').match(/tc_session=([a-f0-9]+)/); if (!m) return null;
   const s = db.prepare('SELECT user_id, expires FROM sessions WHERE token_hash=?').get(sha(m[1]));
-  if (!s || s.expires < now()) return null;
+  if (!s) return null;
+  if (s.expires < now()) { db.prepare('DELETE FROM sessions WHERE token_hash=?').run(sha(m[1])); return null; }
   return db.prepare('SELECT * FROM users WHERE id=?').get(s.user_id) || null;
 }
-function makeSession(res, userId) {
+function sessionCookie(req, tok, maxAge) {
+  return `tc_session=${tok}; HttpOnly; Path=/; Max-Age=${maxAge}; SameSite=Lax${isHttpsReq(req) ? '; Secure' : ''}`;
+}
+function makeSession(res, userId, req) {
   const tok = uid(32);
   db.prepare('INSERT INTO sessions(token_hash,user_id,expires) VALUES(?,?,?)').run(sha(tok), userId, now() + 7 * 86400e3);
-  res.setHeader('Set-Cookie', `tc_session=${tok}; HttpOnly; Path=/; Max-Age=${7 * 86400}; SameSite=Lax`);
+  res.setHeader('Set-Cookie', sessionCookie(req, tok, 7 * 86400));
   return tok;
 }
-const pubUser = (u) => u && ({ id: u.id, email: u.email, name: u.name, dob: u.dob, age: ageOf(u.dob), role: u.role, status: u.status, email_verified: !!u.email_verified,
+function clearSessionCookie(res, req) { res.setHeader('Set-Cookie', sessionCookie(req, '', 0)); }
+/* Empreinte factice pour égaliser le temps de réponse quand l'email n'existe pas. */
+const DUMMY_HASH = hashPw('takecash-temps-constant');
+const pubUser = (u) => u && ({ id: u.id, email: u.email, name: u.name, dob: u.dob, age: Math.max(0, ageOf(u.dob)), role: u.role, status: u.status, email_verified: !!u.email_verified,
   balance_cents: u.balance_cents, pending_cents: u.pending_cents, total_earned_cents: u.total_earned_cents, bonus_total_cents: u.bonus_total_cents, flagged: u.flagged });
 const applyMacros = (url, uid, ext) => (url || '').replaceAll('{user_id}', String(uid)).replaceAll('{subid}', String(uid)).replaceAll('{external_id}', String(ext || '')).replaceAll('{click_id}', String(ext || ''));
 const totalPoints = (uid) => db.prepare("SELECT COALESCE(SUM(points),0) p FROM conversions WHERE user_id=? AND status='validated'").get(uid).p;
@@ -290,30 +349,39 @@ function palierInfo(userId) {
   const threshold = +getSetting('palier_points', 1500000), reward = +getSetting('palier_reward_cents', 0);
   const points = userId ? totalPoints(userId) : 0;
   const claim = userId ? db.prepare('SELECT * FROM palier_claims WHERE user_id=?').get(userId) : null;
-  return { palier_points: threshold, palier_reward_cents: reward, points, progress_pct: threshold > 0 ? Math.min(100, Math.floor(points / threshold * 100)) : 0,
+  return { palier_points: threshold, points, progress_pct: threshold > 0 ? Math.min(100, Math.floor(points / threshold * 100)) : 0,
     remaining: Math.max(0, threshold - points), claimed: !!claim, claimed_at: claim ? claim.created_at : null, can_claim: !!userId && points >= threshold && !claim && reward > 0 };
 }
 function periodStart(type) { const d = new Date(); if (type === 'monthly') return new Date(d.getFullYear(), d.getMonth(), 1).getTime(); return new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7)).getTime(); }
 function leaderboard(type) {
   const start = periodStart(type);
   const rows = db.prepare(`SELECT u.id, u.name, SUM(c.points) pts, SUM(c.reward_cents) earned FROM conversions c JOIN users u ON u.id=c.user_id
-    WHERE c.status='validated' AND c.validated_at>=? GROUP BY u.id ORDER BY pts DESC LIMIT 50`).all(start);
+    WHERE c.status='validated' AND c.validated_at>=? GROUP BY u.id ORDER BY pts DESC, u.id ASC LIMIT 50`).all(start);
   return rows.map((r, i) => ({ rank: i + 1, user_id: r.id, name: r.name, points: r.pts, earned_cents: r.earned }));
+}
+function myLeaderboardRank(userId, type) {
+  const start = periodStart(type);
+  const me = db.prepare(`SELECT COALESCE(SUM(points),0) pts FROM conversions WHERE user_id=? AND status='validated' AND validated_at>=?`).get(userId, start);
+  if (!me || !me.pts) return null;
+  const better = db.prepare(`SELECT COUNT(*) c FROM (SELECT user_id FROM conversions WHERE status='validated' AND validated_at>=? GROUP BY user_id HAVING SUM(points) > ?)`).get(start, me.pts).c;
+  return { rank: better + 1, points: me.pts, user_id: userId };
 }
 function publicSettings() {
   return { withdraw_min_cents: +getSetting('withdraw_min_cents', 500), withdraw_methods: getSetting('withdraw_methods', 'PayPal,Virement bancaire').split(',').map(s => s.trim()).filter(Boolean),
-    bonus_weekly: [1, 2, 3].map(i => +getSetting('bonus_weekly_' + i, 0)), bonus_monthly: [1, 2, 3].map(i => +getSetting('bonus_monthly_' + i, 0)), require_verified: getSetting('require_verified', '0') === '1', palier_points: +getSetting('palier_points', 1500000), palier_reward_cents: +getSetting('palier_reward_cents', 0) };
+    bonus_weekly: [1, 2, 3].map(i => +getSetting('bonus_weekly_' + i, 0)), bonus_monthly: [1, 2, 3].map(i => +getSetting('bonus_monthly_' + i, 0)), require_verified: getSetting('require_verified', '0') === '1', palier_points: +getSetting('palier_points', 1500000),
+    legal_editor: getSetting('legal_editor', ''), legal_address: getSetting('legal_address', ''), legal_email: getSetting('legal_email', ''), legal_host: getSetting('legal_host', '') };
 }
 
 /* ---------------- API ---------------- */
 async function api(req, res, url) {
+  const sj = (code, obj) => sendJson(res, code, obj, req);
   const P = url.pathname, M = req.method;
   const body = M === 'POST' ? await readBody(req) : {};
-  const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  const ip = clientIp(req);
   const user = cookieUser(req);
 
   if (P === '/api/public' && M === 'GET') {
-    return sendJson(res, 200, {
+    return sj(200, {
       categories: db.prepare('SELECT * FROM categories WHERE enabled=1 ORDER BY sort').all().map(c => ({ ...c, missions: db.prepare(`SELECT m.*, p.name provider_name, p.slug provider_slug FROM missions m JOIN providers p ON p.id=m.provider_id WHERE m.category_id=? AND m.enabled=1 AND p.enabled=1 ORDER BY m.reward_cents DESC`).all(c.id) })),
       providers: db.prepare('SELECT slug,name,kind,description,integration_type,wall_url FROM providers WHERE enabled=1').all(),
       settings: publicSettings(), leaderboard_weekly: leaderboard('weekly').slice(0, 10) });
@@ -321,17 +389,17 @@ async function api(req, res, url) {
   if (P === '/api/leaderboard' && M === 'GET') {
     const type = url.searchParams.get('type') === 'monthly' ? 'monthly' : 'weekly';
     const rows = leaderboard(type);
-    const mine = user ? (rows.find(r => r.user_id === user.id) || null) : null;
-    return sendJson(res, 200, { type, rows, mine, palier: palierInfo(user ? user.id : null), settings: publicSettings(), period_start: periodStart(type) });
+    const mine = user ? (rows.find(r => r.user_id === user.id) || myLeaderboardRank(user.id, type)) : null;
+    return sj(200, { type, rows, mine, palier: palierInfo(user ? user.id : null), settings: publicSettings(), period_start: periodStart(type) });
   }
   if (P === '/api/auth/register' && M === 'POST') {
-    if (rateLimited('reg:' + ip, 5, 3600e3)) return sendJson(res, 429, { error: 'Trop de tentatives. Réessayez plus tard.' });
-    const { email, password, name, dob, device_id, accept_terms } = body;
-    if (!accept_terms) return sendJson(res, 400, { error: 'Vous devez accepter les conditions d\u2019utilisation.' });
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || '')) return sendJson(res, 400, { error: 'Adresse email invalide.' });
-    if (!password || password.length < 8) return sendJson(res, 400, { error: 'Mot de passe : 8 caractères minimum.' });
-    if (!dob || ageOf(dob) < 18) return sendJson(res, 400, { error: 'Takecash est réservé aux personnes de 18 ans et plus (conditions des partenaires).' });
-    if (db.prepare('SELECT id FROM users WHERE email=?').get(email.toLowerCase())) return sendJson(res, 409, { error: 'Un compte existe déjà avec cet email.' });
+    if (rateLimited('reg:' + ip, 5, 3600e3)) return sj(429, { error: 'Trop de tentatives. Réessayez plus tard.' });
+    const email = str(body.email, 254).trim().toLowerCase(), password = str(body.password), name = str(body.name, 60).trim(), dob = str(body.dob, 20), device_id = str(body.device_id, 100);
+    if (!body.accept_terms) return sj(400, { error: 'Vous devez accepter les conditions d\u2019utilisation.' });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return sj(400, { error: 'Adresse email invalide.' });
+    if (password.length < 8) return sj(400, { error: 'Mot de passe : 8 caractères minimum.' });
+    if (ageOf(dob) < 18) return sj(400, { error: 'Takecash est réservé aux personnes de 18 ans et plus (conditions des partenaires).' });
+    if (db.prepare('SELECT id FROM users WHERE email=?').get(email)) return sj(409, { error: 'Un compte existe déjà avec cet email.' });
     const sameIp = db.prepare('SELECT COUNT(*) c FROM users WHERE signup_ip=?').get(ip).c;
     const sameDevice = device_id ? db.prepare('SELECT COUNT(*) c FROM users WHERE device_id=?').get(device_id).c : 0;
     const flagged = (sameIp >= 3 || sameDevice >= 2) ? 1 : 0;
@@ -339,117 +407,151 @@ async function api(req, res, url) {
     const isFirst = db.prepare('SELECT COUNT(*) c FROM users').get().c === 0;
     const role = isFirst ? 'admin' : 'user';
     const id = db.prepare('INSERT INTO users(email,password_hash,name,dob,role,verify_token,signup_ip,device_id,flagged,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
-      .run(email.toLowerCase(), hashPw(password), (name || 'Utilisateur').slice(0, 60), dob, role, token, ip, device_id || '', flagged, now()).lastInsertRowid;
-    const sessionToken = makeSession(res, id);
+      .run(email, hashPw(password), name || 'Utilisateur', dob, role, sha(token), ip, device_id, flagged, now()).lastInsertRowid;
+    const sessionToken = makeSession(res, id, req);
     notify(id, 'Bienvenue sur Takecash', 'Vérifiez votre email pour activer les récompenses.');
     let mailSent = false;
-    try { mailSent = await sendMail(email.toLowerCase(), 'Vérifiez votre email Takecash',
+    try { mailSent = await sendMail(email, 'Vérifiez votre email Takecash',
       'Bonjour,\r\n\r\nConfirmez votre adresse email pour activer les récompenses Takecash :\r\n' + APP_BASE + '/#/verify/' + token + '\r\n\r\nSi vous n\u2019êtes pas à l\u2019origine de cette inscription, ignorez cet email.'); }
     catch (e) { console.error('[Takecash] Échec envoi email de vérification:', e.message); }
-    return sendJson(res, 201, { ok: true, token: sessionToken, mail_sent: mailSent, flagged: !!flagged, is_first_admin: isFirst, user: pubUser(db.prepare('SELECT * FROM users WHERE id=?').get(id)),
+    return sj(201, { ok: true, token: sessionToken, mail_sent: mailSent, flagged: !!flagged, is_first_admin: isFirst, user: pubUser(db.prepare('SELECT * FROM users WHERE id=?').get(id)),
       message: isFirst ? 'Compte administrateur créé Vous êtes connecté.' : mailSent ? 'Compte créé Un email de vérification vient de vous être envoyé.' : 'Compte créé Vous êtes connecté, bienvenue !' });
   }
   if (P === '/api/auth/verify' && M === 'POST') {
-    const u = db.prepare('SELECT * FROM users WHERE verify_token=?').get(body.token || '');
-    if (!u) return sendJson(res, 400, { error: 'Lien de vérification invalide ou déjà utilisé.' });
+    const u = db.prepare('SELECT * FROM users WHERE verify_token=?').get(sha(str(body.token, 200)));
+    if (!u) return sj(400, { error: 'Lien de vérification invalide ou déjà utilisé.' });
     db.prepare("UPDATE users SET email_verified=1, verify_token='' WHERE id=?").run(u.id);
-    return sendJson(res, 200, { ok: true });
+    return sj(200, { ok: true });
   }
   if (P === '/api/auth/forgot' && M === 'POST') {
-    const u = db.prepare('SELECT * FROM users WHERE email=?').get((body.email || '').toLowerCase());
-    if (!u) return sendJson(res, 200, { ok: true, message: 'Si un compte existe, un email de réinitialisation a été envoyé.' });
-    const t = uid(20);
-    db.prepare('UPDATE users SET reset_token=?, reset_expires=? WHERE id=?').run(t, now() + 3600e3, u.id);
-    let mailSent = false;
-    try { mailSent = await sendMail(u.email, 'Réinitialisation de votre mot de passe Takecash',
-      'Bonjour,\r\n\r\nRéinitialisez votre mot de passe Takecash (lien valable 1 heure) :\r\n' + APP_BASE + '/#/reset/' + t + '\r\n\r\nSi vous n\u2019êtes pas à l\u2019origine de cette demande, ignorez cet email.'); }
-    catch (e) { console.error('[Takecash] Échec envoi email de réinitialisation:', e.message); }
-    return sendJson(res, 200, { ok: true, mail_sent: mailSent, message: mailSent ? 'Si un compte correspond à cet email, un lien de réinitialisation vient d’y être envoyé.' : 'L’envoi de l’email n’a pas pu être effectué (messagerie non configurée par l’exploitant) : contactez l’assistance.' });
+    if (rateLimited('forgot:' + ip, 5, 3600e3)) return sj(429, { error: 'Trop de demandes. Réessayez plus tard.' });
+    const u = db.prepare('SELECT * FROM users WHERE email=?').get(str(body.email, 254).trim().toLowerCase());
+    if (u) {
+      const t = uid(20);
+      db.prepare('UPDATE users SET reset_token=?, reset_expires=? WHERE id=?').run(sha(t), now() + 3600e3, u.id);
+      try { await sendMail(u.email, 'Réinitialisation de votre mot de passe Takecash',
+        'Bonjour,\r\n\r\nRéinitialisez votre mot de passe Takecash (lien valable 1 heure) :\r\n' + APP_BASE + '/#/reset/' + t + '\r\n\r\nSi vous n\u2019êtes pas à l\u2019origine de cette demande, ignorez cet email.'); }
+      catch (e) { console.error('[Takecash] Échec envoi email de réinitialisation:', e.message); }
+    }
+    return sj(200, { ok: true, message: 'Si un compte correspond à cet email, un lien de réinitialisation vient d’y être envoyé (vérifiez aussi vos courriers indésirables).' });
   }
   if (P === '/api/auth/reset' && M === 'POST') {
-    const u = db.prepare('SELECT * FROM users WHERE reset_token=? AND reset_expires>?').get(body.token || '', now());
-    if (!u || !body.password || body.password.length < 8) return sendJson(res, 400, { error: 'Lien invalide/expiré ou mot de passe trop court.' });
-    db.prepare("UPDATE users SET password_hash=?, reset_token='', reset_expires=0 WHERE id=?").run(hashPw(body.password), u.id);
-    return sendJson(res, 200, { ok: true });
+    const u = db.prepare('SELECT * FROM users WHERE reset_token=? AND reset_expires>?').get(sha(str(body.token, 200)), now());
+    if (!u || str(body.password).length < 8) return sj(400, { error: 'Lien invalide/expiré ou mot de passe trop court.' });
+    db.prepare("UPDATE users SET password_hash=?, reset_token='', reset_expires=0 WHERE id=?").run(hashPw(str(body.password)), u.id);
+    db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id); // toutes les anciennes sessions sont révoquées
+    return sj(200, { ok: true });
   }
   if (P === '/api/auth/login' && M === 'POST') {
-    if (rateLimited('login:' + ip, 10, 900e3)) return sendJson(res, 429, { error: 'Trop de tentatives de connexion.' });
-    const u = db.prepare('SELECT * FROM users WHERE email=?').get((body.email || '').toLowerCase());
-    if (!u || !checkPw(body.password || '', u.password_hash)) return sendJson(res, 401, { error: 'Email ou mot de passe incorrect.' });
-    if (u.status === 'banned') return sendJson(res, 403, { error: 'Compte suspendu. Contactez l\u2019assistance.' });
-    const tok = makeSession(res, u.id);
+    if (rateLimited('login:' + ip, 10, 900e3)) return sj(429, { error: 'Trop de tentatives de connexion.' });
+    const u = db.prepare('SELECT * FROM users WHERE email=?').get(str(body.email, 254).trim().toLowerCase());
+    if (!u) checkPw(str(body.password), DUMMY_HASH); // temps de réponse comparable
+    if (!u || !checkPw(str(body.password), u.password_hash)) return sj(401, { error: 'Email ou mot de passe incorrect.' });
+    if (u.status === 'deleted') return sj(403, { error: 'Ce compte a été supprimé.' });
+    if (u.status === 'banned') return sj(403, { error: 'Compte suspendu. Contactez l\u2019assistance.' });
+    const tok = makeSession(res, u.id, req);
     db.prepare('UPDATE users SET last_login_at=? WHERE id=?').run(now(), u.id);
-    return sendJson(res, 200, { ok: true, user: pubUser(u), token: tok });
+    return sj(200, { ok: true, user: pubUser(u), token: tok });
   }
   if (P === '/api/auth/logout' && M === 'POST') {
     const m = (req.headers.authorization || '').match(/^Bearer ([a-f0-9]+)$/i) || (req.headers.cookie || '').match(/tc_session=([a-f0-9]+)/);
     if (m) db.prepare('DELETE FROM sessions WHERE token_hash=?').run(sha(m[1]));
-    res.setHeader('Set-Cookie', 'tc_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax');
-    return sendJson(res, 200, { ok: true });
+    clearSessionCookie(res, req);
+    return sj(200, { ok: true });
   }
-  if (P === '/api/me' && M === 'GET') return sendJson(res, 200, { user: user ? { ...pubUser(user), points: totalPoints(user.id) } : null, settings: publicSettings(), palier: palierInfo(user ? user.id : null) });
-  if (!user) return sendJson(res, 401, { error: 'Connexion requise.' });
-  if (M === 'POST' && req.headers['x-takecash'] !== '1') return sendJson(res, 403, { error: 'Requête refusée (protection CSRF).' });
-  if (user.status === 'banned') return sendJson(res, 403, { error: 'Compte suspendu.' });
+  if (P === '/api/me' && M === 'GET') return sj(200, { user: user ? { ...pubUser(user), points: totalPoints(user.id) } : null, settings: publicSettings(), palier: palierInfo(user ? user.id : null) });
+  if (!user) return sj(401, { error: 'Connexion requise.' });
+  if (M === 'POST' && req.headers['x-takecash'] !== '1') return sj(403, { error: 'Requête refusée (protection CSRF).' });
+  if (user.status === 'banned' || user.status === 'deleted') return sj(403, { error: 'Compte suspendu.' });
 
   if (P === '/api/support' && M === 'POST') {
-    const id = db.prepare('INSERT INTO support_messages(user_id,subject,message,created_at) VALUES(?,?,?,?)').run(user.id, (body.subject || 'Assistance').slice(0, 120), (body.message || '').slice(0, 2000), now()).lastInsertRowid;
+    if (rateLimited('support:' + user.id, 10, 3600e3)) return sj(429, { error: 'Trop de messages. Réessayez plus tard.' });
+    const subject = str(body.subject, 120).trim() || 'Assistance', message = str(body.message, 2000).trim();
+    if (!message) return sj(400, { error: 'Votre message est vide.' });
+    const id = db.prepare('INSERT INTO support_messages(user_id,subject,message,created_at) VALUES(?,?,?,?)').run(user.id, subject, message, now()).lastInsertRowid;
     notify(user.id, 'Message envoyé à l\u2019assistance', 'Votre demande #' + id + ' a bien été transmise.');
-    return sendJson(res, 201, { ok: true, id });
+    return sj(201, { ok: true, id });
   }
   if (P === '/api/change-password' && M === 'POST') {
-    if (!checkPw(body.current || '', user.password_hash)) return sendJson(res, 401, { error: 'Mot de passe actuel incorrect.' });
-    if (!body.password || body.password.length < 8) return sendJson(res, 400, { error: 'Nouveau mot de passe : 8 caractères minimum.' });
-    db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashPw(body.password), user.id);
+    if (!checkPw(str(body.current), user.password_hash)) return sj(401, { error: 'Mot de passe actuel incorrect.' });
+    if (str(body.password).length < 8) return sj(400, { error: 'Nouveau mot de passe : 8 caractères minimum.' });
+    db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashPw(str(body.password)), user.id);
     db.prepare('DELETE FROM sessions WHERE user_id=?').run(user.id); // révoque toutes les sessions, reconnexion requise
-    res.setHeader('Set-Cookie', 'tc_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax');
-    return sendJson(res, 200, { ok: true, message: 'Mot de passe mis à jour. Reconnectez-vous.' });
+    clearSessionCookie(res, req);
+    return sj(200, { ok: true, message: 'Mot de passe mis à jour. Reconnectez-vous.' });
   }
   if (P === '/api/profile' && M === 'POST') {
-    db.prepare('UPDATE users SET name=? WHERE id=?').run((body.name || user.name).slice(0, 60), user.id);
-    return sendJson(res, 200, { ok: true, user: pubUser(db.prepare('SELECT * FROM users WHERE id=?').get(user.id)) });
+    const nm = str(body.name, 60).trim();
+    if (nm) db.prepare('UPDATE users SET name=? WHERE id=?').run(nm, user.id);
+    return sj(200, { ok: true, user: pubUser(db.prepare('SELECT * FROM users WHERE id=?').get(user.id)) });
   }
-  if (P === '/api/notifications' && M === 'GET') return sendJson(res, 200, { items: db.prepare('SELECT * FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 50').all(user.id) });
-  if (P === '/api/notifications/read' && M === 'POST') { db.prepare('UPDATE notifications SET is_read=1 WHERE user_id=?').run(user.id); return sendJson(res, 200, { ok: true }); }
+  if (P === '/api/account/export' && M === 'GET') {
+    const u = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+    return sj(200, { exported_at: new Date(now()).toISOString(), user: pubUser(u),
+      transactions: db.prepare('SELECT * FROM transactions WHERE user_id=? ORDER BY id').all(user.id),
+      conversions: db.prepare('SELECT * FROM conversions WHERE user_id=? ORDER BY id').all(user.id),
+      withdrawals: db.prepare('SELECT * FROM withdrawals WHERE user_id=? ORDER BY id').all(user.id),
+      notifications: db.prepare('SELECT * FROM notifications WHERE user_id=? ORDER BY id').all(user.id) });
+  }
+  if (P === '/api/account/delete' && M === 'POST') {
+    if (!checkPw(str(body.password), user.password_hash)) return sj(401, { error: 'Mot de passe actuel incorrect.' });
+    if (db.prepare("SELECT COUNT(*) c FROM withdrawals WHERE user_id=? AND status='pending'").get(user.id).c > 0)
+      return sj(400, { error: 'Une demande de retrait est en cours : attendez son traitement avant de supprimer votre compte.' });
+    db.prepare('DELETE FROM sessions WHERE user_id=?').run(user.id);
+    db.prepare('DELETE FROM notifications WHERE user_id=?').run(user.id);
+    db.prepare('DELETE FROM support_messages WHERE user_id=?').run(user.id);
+    db.prepare('DELETE FROM palier_claims WHERE user_id=?').run(user.id);
+    db.prepare('DELETE FROM bonuses WHERE user_id=?').run(user.id);
+    // Anonymisation irréversible : les lignes comptables (montants, sans donnée personnelle) sont conservées.
+    db.prepare("UPDATE users SET email=?, name=?, dob='', password_hash=?, verify_token='', reset_token='', reset_expires=0, signup_ip='', device_id='', flagged=0, status='deleted', balance_cents=0, pending_cents=0 WHERE id=?")
+      .run('deleted-' + user.id + '@deleted.local', 'Compte supprimé', hashPw(uid(24)), user.id);
+    clearSessionCookie(res, req);
+    return sj(200, { ok: true, message: 'Compte supprimé. Vos données personnelles ont été effacées.' });
+  }
+  if (P === '/api/notifications' && M === 'GET') return sj(200, { items: db.prepare('SELECT * FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 50').all(user.id) });
+  if (P === '/api/notifications/read' && M === 'POST') { db.prepare('UPDATE notifications SET is_read=1 WHERE user_id=?').run(user.id); return sj(200, { ok: true }); }
 
   if (P === '/api/missions/start' && M === 'POST') {
-    if (getSetting('require_verified', '0') === '1' && !user.email_verified) return sendJson(res, 403, { error: 'Vérifiez votre email avant de démarrer une mission.' });
+    if (getSetting('require_verified', '0') === '1' && !user.email_verified) return sj(403, { error: 'Vérifiez votre email avant de démarrer une mission.' });
     const m = db.prepare(`SELECT m.*, p.enabled p_enabled, p.slug p_slug, p.validation_mode FROM missions m JOIN providers p ON p.id=m.provider_id WHERE m.id=? AND m.enabled=1`).get(body.mission_id);
-    if (!m || !m.p_enabled) return sendJson(res, 404, { error: 'Mission indisponible.' });
+    if (!m || !m.p_enabled) return sj(404, { error: 'Mission indisponible.' });
+    const existing = db.prepare("SELECT id FROM conversions WHERE user_id=? AND mission_id=? AND status='pending'").get(user.id, m.id);
+    if (existing) return sj(409, { error: 'Cette mission est déjà en cours : terminez-la puis attendez la validation avant de la recommencer.', conversion_id: existing.id });
     const ext = m.p_slug + '-' + uid(12);
     const id = db.prepare('INSERT INTO conversions(user_id,mission_id,provider_id,external_id,status,reward_cents,points,created_at) VALUES(?,?,?,?,?,?,?,?)')
       .run(user.id, m.id, m.provider_id, ext, 'pending', m.reward_cents, m.points, now()).lastInsertRowid;
     db.prepare('UPDATE users SET pending_cents=pending_cents+? WHERE id=?').run(m.reward_cents, user.id);
     notify(user.id, 'Mission démarrée', `« ${m.title} » — ${eur(m.reward_cents)} promis si le partenaire valide.`);
-    return sendJson(res, 201, { ok: true, conversion_id: id, external_id: ext, url: m.external_url ? applyMacros(m.external_url, user.id, ext) : null, message: m.validation_mode === 'manuel' ? 'Mission démarrée. Faites l\u2019action chez le partenaire, puis cliquez « J\u2019ai terminé » : un administrateur validera votre récompense.' : 'Mission démarrée chez le partenaire. Votre récompense sera créditée automatiquement dès réception de la validation du partenaire.' });
+    return sj(201, { ok: true, conversion_id: id, external_id: ext, url: m.external_url ? applyMacros(m.external_url, user.id, ext) : null, message: m.validation_mode === 'manuel' ? 'Mission démarrée. Faites l\u2019action chez le partenaire, puis cliquez « J\u2019ai terminé » : un administrateur validera votre récompense.' : 'Mission démarrée chez le partenaire. Votre récompense sera créditée automatiquement dès réception de la validation du partenaire.' });
   }
   if (P.startsWith('/api/conversions/') && P.endsWith('/complete') && M === 'POST') {
     const id = +P.split('/')[3];
     const c = db.prepare('SELECT c.*, p.validation_mode FROM conversions c JOIN providers p ON p.id=c.provider_id WHERE c.id=? AND c.user_id=?').get(id, user.id);
-    if (!c || c.status !== 'pending') return sendJson(res, 404, { error: 'Conversion introuvable ou déjà traitée.' });
-    if (c.validation_mode !== 'manuel') return sendJson(res, 400, { error: 'Pour ce fournisseur, la validation se fait automatiquement par le partenaire.' });
+    if (!c || c.status !== 'pending') return sj(404, { error: 'Conversion introuvable ou déjà traitée.' });
+    if (c.validation_mode !== 'manuel') return sj(400, { error: 'Pour ce fournisseur, la validation se fait automatiquement par le partenaire.' });
     db.prepare("UPDATE conversions SET note=? WHERE id=?").run('Utilisateur : mission terminée, en vérification', id);
     notify(user.id, 'Mission marquée comme terminée', 'Un administrateur va vérifier et valider votre récompense.');
-    return sendJson(res, 200, { ok: true, message: 'Merci ! Votre mission est en vérification par un administrateur.' });
+    return sj(200, { ok: true, message: 'Merci ! Votre mission est en vérification par un administrateur.' });
   }
 
   if (P === '/api/palier/claim' && M === 'POST') {
     const info = palierInfo(user.id);
-    if (info.claimed) return sendJson(res, 400, { error: 'Palier déjà réclamé.' });
-    if (info.points < info.palier_points) return sendJson(res, 400, { error: `Pas encore : il vous reste ${info.remaining.toLocaleString('fr-FR')} points.` });
-    if (!info.palier_reward_cents) return sendJson(res, 400, { error: 'Aucune récompense configurée pour ce palier.' });
+    if (info.claimed) return sj(400, { error: 'Palier déjà réclamé.' });
+    if (info.points < info.palier_points) return sj(400, { error: `Pas encore : il vous reste ${info.remaining.toLocaleString('fr-FR')} points.` });
+    const palierReward = Math.max(0, +getSetting('palier_reward_cents', 0) || 0);
+    if (!palierReward) return sj(400, { error: 'Aucune récompense configurée pour ce palier.' });
     const treasury = +getSetting('treasury_cents', 0);
-    if (treasury < info.palier_reward_cents) return sendJson(res, 200, { ok: true, deferred: true, message: 'Palier atteint ! La récompense sera versée dès que la trésorerie le permet — réessayez plus tard.' });
-    setSetting('treasury_cents', treasury - info.palier_reward_cents);
-    db.prepare('INSERT INTO palier_claims(user_id,points,amount_cents,created_at) VALUES(?,?,?,?)').run(user.id, info.points, info.palier_reward_cents, now());
-    ledger(user.id, 'palier', info.palier_reward_cents, `Palier ${info.palier_points.toLocaleString('fr-FR')} points atteint`, 'palier');
-    db.prepare('UPDATE users SET bonus_total_cents=bonus_total_cents+? WHERE id=?').run(info.palier_reward_cents, user.id);
-    notify(user.id, 'Palier atteint', `Vous avez atteint ${info.palier_points.toLocaleString('fr-FR')} points : +${eur(info.palier_reward_cents)} crédités !`);
-    return sendJson(res, 200, { ok: true, message: `Palier atteint : +${eur(info.palier_reward_cents)} crédités sur votre portefeuille.` });
+    if (treasury < palierReward) return sj(200, { ok: true, deferred: true, message: 'Palier atteint ! La récompense sera versée dès que la trésorerie le permet — réessayez plus tard.' });
+    setSetting('treasury_cents', treasury - palierReward);
+    db.prepare('INSERT INTO palier_claims(user_id,points,amount_cents,created_at) VALUES(?,?,?,?)').run(user.id, info.points, palierReward, now());
+    ledger(user.id, 'palier', palierReward, `Palier ${info.palier_points.toLocaleString('fr-FR')} points atteint`, 'palier');
+    db.prepare('UPDATE users SET bonus_total_cents=bonus_total_cents+? WHERE id=?').run(palierReward, user.id);
+    notify(user.id, 'Palier atteint', `Vous avez atteint ${info.palier_points.toLocaleString('fr-FR')} points : +${eur(palierReward)} crédités !`);
+    return sj(200, { ok: true, message: `Palier atteint : +${eur(palierReward)} crédités sur votre portefeuille.` });
   }
   if (P === '/api/wallet' && M === 'GET') {
     const u = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
-    return sendJson(res, 200, { user: { ...pubUser(u), points: totalPoints(u.id) }, palier: palierInfo(u.id), settings: publicSettings(),
+    return sj(200, { user: { ...pubUser(u), points: totalPoints(u.id) }, palier: palierInfo(u.id), settings: publicSettings(),
       transactions: db.prepare('SELECT * FROM transactions WHERE user_id=? ORDER BY id DESC LIMIT 100').all(user.id),
       withdrawals: db.prepare('SELECT * FROM withdrawals WHERE user_id=? ORDER BY id DESC LIMIT 50').all(user.id),
       conversions: db.prepare(`SELECT c.*, m.title, p.validation_mode FROM conversions c JOIN missions m ON m.id=c.mission_id JOIN providers p ON p.id=c.provider_id WHERE c.user_id=? ORDER BY c.id DESC LIMIT 50`).all(user.id) });
@@ -459,14 +561,15 @@ async function api(req, res, url) {
     const min = +getSetting('withdraw_min_cents', 500);
     const methods = getSetting('withdraw_methods', '').split(',').map(s => s.trim());
     const u = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
-    if (!methods.includes(body.method)) return sendJson(res, 400, { error: 'Moyen de retrait non autorisé.' });
-    if (amount < min) return sendJson(res, 400, { error: `Seuil minimum : ${eur(min)}.` });
-    if (amount > u.balance_cents) return sendJson(res, 400, { error: 'Solde disponible insuffisant.' });
+    if (!methods.includes(body.method)) return sj(400, { error: 'Moyen de retrait non autorisé.' });
+    if (amount <= 0) return sj(400, { error: 'Montant invalide.' });
+    if (amount < min) return sj(400, { error: `Seuil minimum : ${eur(min)}.` });
+    if (amount > u.balance_cents) return sj(400, { error: 'Solde disponible insuffisant.' });
     ledger(user.id, 'withdrawal_hold', -amount, `Demande de retrait (${body.method})`, 'withdrawal');
     const id = db.prepare('INSERT INTO withdrawals(user_id,amount_cents,method,method_detail,created_at) VALUES(?,?,?,?,?)')
       .run(user.id, amount, body.method, (body.method_detail || '').slice(0, 80), now()).lastInsertRowid;
     notify(user.id, 'Retrait demandé', `${eur(amount)} via ${body.method} — en cours de traitement par l\u2019admin.`);
-    return sendJson(res, 201, { ok: true, id });
+    return sj(201, { ok: true, id });
   }
 
   /* ---- Postback partenaire (webhook signé HMAC, idempotent) ---- */
@@ -474,7 +577,7 @@ async function api(req, res, url) {
 
   /* ---- Administration ---- */
   if (P.startsWith('/api/admin/')) {
-    if (user.role !== 'admin') return sendJson(res, 403, { error: 'Accès réservé aux administrateurs.' });
+    if (user.role !== 'admin') return sj(403, { error: 'Accès réservé aux administrateurs.' });
     if (P === '/api/admin/overview' && M === 'GET') {
       const q = (s) => db.prepare(s).get().v;
       const treasury = +getSetting('treasury_cents', 0), revenue = +getSetting('revenue_total_cents', 0);
@@ -483,152 +586,202 @@ async function api(req, res, url) {
       const paidOut = q("SELECT COALESCE(SUM(amount_cents),0) v FROM withdrawals WHERE status='paid'");
       const palierPaid = q("SELECT COALESCE(SUM(amount_cents),0) v FROM palier_claims");
       const owed = q('SELECT COALESCE(SUM(balance_cents),0) v FROM users');
-      return sendJson(res, 200, { treasury_cents: treasury, revenue_cents: revenue, rewards_cents: rewards, bonuses_cents: bonuses, paid_out_cents: paidOut,
+      return sj(200, { treasury_cents: treasury, revenue_cents: revenue, rewards_cents: rewards, bonuses_cents: bonuses, paid_out_cents: paidOut,
         margin_cents: revenue - rewards - bonuses - palierPaid, palier_cents: palierPaid, owed_cents: owed, users: q('SELECT COUNT(*) v FROM users'),
         pending_conversions: q("SELECT COUNT(*) v FROM conversions WHERE status='pending'"),
         pending_withdrawals: q("SELECT COUNT(*) v FROM withdrawals WHERE status='pending'"), providers_count: q('SELECT COUNT(*) v FROM providers'), missions_count: q('SELECT COUNT(*) v FROM missions'),
         flagged_users: q('SELECT COUNT(*) v FROM users WHERE flagged=1'),
         anomalies: db.prepare('SELECT id,email,name,signup_ip,device_id,flagged,created_at FROM users WHERE flagged=1 ORDER BY id DESC LIMIT 20').all() });
     }
-    if (P === '/api/admin/users' && M === 'GET') return sendJson(res, 200, { items: db.prepare('SELECT id,email,name,dob,role,status,email_verified,flagged,balance_cents,pending_cents,total_earned_cents,created_at,signup_ip FROM users ORDER BY id DESC LIMIT 200').all() });
+    if (P === '/api/admin/users' && M === 'GET') return sj(200, { items: db.prepare('SELECT id,email,name,dob,role,status,email_verified,flagged,balance_cents,pending_cents,total_earned_cents,created_at,signup_ip FROM users ORDER BY id DESC LIMIT 200').all() });
     if (P.startsWith('/api/admin/users/') && M === 'POST') {
-      const id = +P.split('/')[4]; audit(user.id, 'user_update', 'user ' + id + ' ' + JSON.stringify(body));
+      const id = +P.split('/')[4];
+      const target = db.prepare('SELECT * FROM users WHERE id=?').get(id);
+      if (!target) return sj(404, { error: 'Utilisateur introuvable.' });
+      if (target.status === 'deleted') return sj(400, { error: 'Ce compte a été supprimé.' });
+      if (body.status !== undefined && !['active', 'banned'].includes(body.status)) return sj(400, { error: 'Statut invalide.' });
+      if (body.role !== undefined && !['user', 'admin'].includes(body.role)) return sj(400, { error: 'Rôle invalide.' });
+      const losesAdmin = target.role === 'admin' && ((body.role && body.role !== 'admin') || body.status === 'banned');
+      const adminCount = db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin' AND status='active'").get().c;
+      if (losesAdmin && (target.id === user.id || adminCount <= 1))
+        return sj(400, { error: 'Protection anti-verrouillage : promouvez d’abord un autre administrateur avant de retirer le dernier admin (ou de vous suspendre vous-même).' });
+      if (body.reset_password !== undefined && str(body.reset_password).length < 8) return sj(400, { error: 'Mot de passe : 8 caractères minimum.' });
       if (body.status) db.prepare('UPDATE users SET status=? WHERE id=?').run(body.status, id);
       if (body.role) db.prepare('UPDATE users SET role=? WHERE id=?').run(body.role, id);
       if (body.flagged !== undefined) db.prepare('UPDATE users SET flagged=? WHERE id=?').run(body.flagged ? 1 : 0, id);
       if (body.verify_email) { db.prepare("UPDATE users SET email_verified=1, verify_token='' WHERE id=?").run(id); notify(id, 'Email vérifié', 'Votre compte a été vérifié manuellement par un administrateur.'); }
       if (body.reset_password) {
-        if (!body.reset_password || body.reset_password.length < 8) return sendJson(res, 400, { error: 'Mot de passe : 8 caractères minimum.' });
-        db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashPw(body.reset_password), id);
+        db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashPw(str(body.reset_password)), id);
         db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
         notify(id, 'Mot de passe réinitialisé', 'Un administrateur a défini un nouveau mot de passe pour votre compte.');
       }
-      return sendJson(res, 200, { ok: true });
+      audit(user.id, 'user_update', 'user ' + id + ' champs: ' + Object.keys(body).join(','));
+      return sj(200, { ok: true });
     }
     if (P === '/api/admin/wallet-transfer' && M === 'POST') {
       const target = db.prepare('SELECT * FROM users WHERE id=?').get(+body.user_id);
       const amount = Math.round(+body.amount_cents || 0);
-      const note = (body.note || 'Envoi de l\u2019administrateur').slice(0, 120);
-      if (!target) return sendJson(res, 404, { error: 'Utilisateur introuvable.' });
-      if (amount <= 0) return sendJson(res, 400, { error: 'Montant invalide.' });
+      const note = str(body.note, 120).trim() || 'Envoi de l\u2019administrateur';
+      if (!target) return sj(404, { error: 'Utilisateur introuvable.' });
+      if (amount <= 0) return sj(400, { error: 'Montant invalide.' });
       const treasury = +getSetting('treasury_cents', 0);
       if (body.direction === 'debit') {
-        if (amount > target.balance_cents) return sendJson(res, 400, { error: 'Solde insuffisant chez cet utilisateur (' + eur(target.balance_cents) + ').' });
+        if (amount > target.balance_cents) return sj(400, { error: 'Solde insuffisant chez cet utilisateur (' + eur(target.balance_cents) + ').' });
         ledger(target.id, 'admin_debit', -amount, 'Retrait par l\u2019administrateur : ' + note, 'admin');
         setSetting('treasury_cents', treasury + amount);
         notify(target.id, 'Montant débité', `${eur(amount)} débité de votre portefeuille : ${note}`);
         audit(user.id, 'wallet_debit', `${eur(amount)} -> user ${target.id} : ${note}`);
-        return sendJson(res, 200, { ok: true, message: `${eur(amount)} débité du portefeuille de ${target.name}.`, balance_cents: db.prepare('SELECT balance_cents FROM users WHERE id=?').get(target.id).balance_cents });
+        return sj(200, { ok: true, message: `${eur(amount)} débité du portefeuille de ${target.name}.`, balance_cents: db.prepare('SELECT balance_cents FROM users WHERE id=?').get(target.id).balance_cents });
       }
-      if (treasury < amount) return sendJson(res, 400, { error: `Trésorerie insuffisante (${eur(treasury)}) : ajoutez d\u2019abord des fonds dans Paramètres.` });
+      if (treasury < amount) return sj(400, { error: `Trésorerie insuffisante (${eur(treasury)}) : ajoutez d\u2019abord des fonds dans Paramètres.` });
       setSetting('treasury_cents', treasury - amount);
       db.prepare('UPDATE users SET total_earned_cents=total_earned_cents+? WHERE id=?').run(amount, target.id);
       ledger(target.id, 'admin_credit', amount, 'Envoi de l\u2019administrateur : ' + note, 'admin');
       notify(target.id, 'Argent reçu', `${eur(amount)} ont été ajoutés à votre portefeuille : ${note}`);
       audit(user.id, 'wallet_credit', `${eur(amount)} -> user ${target.id} : ${note}`);
-      return sendJson(res, 200, { ok: true, message: `${eur(amount)} envoyés à ${target.name} ✔`, balance_cents: db.prepare('SELECT balance_cents FROM users WHERE id=?').get(target.id).balance_cents });
+      return sj(200, { ok: true, message: `${eur(amount)} envoyés à ${target.name} ✔`, balance_cents: db.prepare('SELECT balance_cents FROM users WHERE id=?').get(target.id).balance_cents });
     }
     if (P === '/api/admin/wallet-transfers' && M === 'GET') {
-      return sendJson(res, 200, { items: db.prepare("SELECT t.*, u.email FROM transactions t JOIN users u ON u.id=t.user_id WHERE t.kind IN ('admin_credit','admin_debit') ORDER BY t.id DESC LIMIT 50").all() });
+      return sj(200, { items: db.prepare("SELECT t.*, u.email FROM transactions t JOIN users u ON u.id=t.user_id WHERE t.kind IN ('admin_credit','admin_debit') ORDER BY t.id DESC LIMIT 50").all() });
     }
-    if (P === '/api/admin/providers' && M === 'GET') return sendJson(res, 200, { items: db.prepare('SELECT * FROM providers ORDER BY id').all() });
-    if (P === '/api/admin/providers' && M === 'POST' && body.slug) {
-      if (!body.requires_cash_rewards) return sendJson(res, 400, { error: 'Fournisseur refusé : Takecash n\u2019intègre que des partenaires autorisant explicitement les récompenses en argent réel.' });
+    if (P === '/api/admin/providers' && M === 'GET') return sj(200, { items: db.prepare('SELECT * FROM providers ORDER BY id').all() });
+    if (P === '/api/admin/providers' && M === 'POST') {
+      if (!body.requires_cash_rewards) return sj(400, { error: 'Fournisseur refusé : Takecash n\u2019intègre que des partenaires autorisant explicitement les récompenses en argent réel.' });
+      const slug = str(body.slug, 64).trim().toLowerCase();
+      if (!/^[a-z0-9][a-z0-9_-]{1,62}$/.test(slug)) return sj(400, { error: 'Slug invalide : lettres minuscules, chiffres, - et _ uniquement (2 à 63 caractères).' });
+      if (db.prepare('SELECT id FROM providers WHERE slug=?').get(slug)) return sj(409, { error: 'Un fournisseur avec ce slug existe déjà.' });
+      const name = str(body.name, 120).trim() || slug;
       const itype = ['missions', 'offerwall', 'api'].includes(body.integration_type) ? body.integration_type : 'missions';
       const vmode = body.validation_mode === 'manuel' ? 'manuel' : 'postback';
       const pauth = ['hmac', 'token', 'ip'].includes(body.postback_auth) ? body.postback_auth : 'hmac';
+      const wallUrl = str(body.wall_url, 2000).trim(), apiUrl = str(body.api_url, 2000).trim(), ips = str(body.allowed_ips, 1000).trim();
+      if (!validHttpUrl(wallUrl) || !validHttpUrl(apiUrl)) return sj(400, { error: 'URL invalide : préfixe http:// ou https:// requis.' });
+      if (itype === 'offerwall' && !wallUrl) return sj(400, { error: 'URL du mur d’offres requise pour ce type de fournisseur.' });
+      if (itype === 'api' && !apiUrl) return sj(400, { error: 'URL de l’API requise pour ce type de fournisseur.' });
+      if (ips && !ips.split(',').map(x => x.trim()).filter(Boolean).every(x => net.isIP(x))) return sj(400, { error: 'Liste d’IP autorisées invalide (adresses IP séparées par des virgules).' });
       const id = db.prepare('INSERT INTO providers(slug,name,kind,description,enabled,postback_secret,payout_cents,validation_mode,integration_type,wall_url,api_url,api_key,postback_auth,allowed_ips,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-        .run(body.slug, body.name || body.slug, body.kind || 'other', body.description || '', body.enabled ? 1 : 0, body.postback_secret || uid(16), +body.payout_cents || 0, vmode, itype, body.wall_url || '', body.api_url || '', body.api_key || '', pauth, body.allowed_ips || '', now()).lastInsertRowid;
-      audit(user.id, 'provider_create', body.slug + ' (' + itype + '/' + vmode + '/' + pauth + ')');
-      return sendJson(res, 201, { ok: true, id, note: 'Fournisseur créé. Postback : POST /api/postback/' + body.slug + ' (auth ' + pauth + ').' });
+        .run(slug, name, str(body.kind, 40) || 'other', str(body.description, 2000), body.enabled ? 1 : 0, str(body.postback_secret, 200) || uid(16), Math.max(0, Math.round(+body.payout_cents || 0)), vmode, itype, wallUrl, apiUrl, str(body.api_key, 1000), pauth, ips, now()).lastInsertRowid;
+      audit(user.id, 'provider_create', slug + ' (' + itype + '/' + vmode + '/' + pauth + ')');
+      return sj(201, { ok: true, id, note: 'Fournisseur créé. Postback : POST /api/postback/' + slug + ' (auth ' + pauth + ').' });
     }
     if (P.startsWith('/api/admin/providers/') && P.endsWith('/sync') && M === 'POST') {
       const id = +P.split('/')[4];
       const prov = db.prepare('SELECT * FROM providers WHERE id=?').get(id);
-      if (!prov) return sendJson(res, 404, { error: 'Fournisseur introuvable.' });
-      try { const n = await syncProviderOffers(prov); audit(user.id, 'provider_sync', prov.slug + ' x' + n); return sendJson(res, 200, { ok: true, count: n, message: n + ' offre(s) synchronisée(s) depuis ' + prov.name + '.' }); }
-      catch (e) { return sendJson(res, 400, { error: 'Synchronisation échouée : ' + e.message }); }
+      if (!prov) return sj(404, { error: 'Fournisseur introuvable.' });
+      try { const n = await syncProviderOffers(prov); audit(user.id, 'provider_sync', prov.slug + ' x' + n); return sj(200, { ok: true, count: n, message: n + ' offre(s) synchronisée(s) depuis ' + prov.name + '.' }); }
+      catch (e) { return sj(400, { error: 'Synchronisation échouée : ' + e.message }); }
     }
     if (P.startsWith('/api/admin/providers/') && M === 'POST') {
       const id = +P.split('/')[4];
+      if (!db.prepare('SELECT id FROM providers WHERE id=?').get(id)) return sj(404, { error: 'Fournisseur introuvable.' });
+      for (const col of ['wall_url', 'api_url']) if (body[col] !== undefined && !validHttpUrl(str(body[col], 2000).trim())) return sj(400, { error: 'URL invalide : préfixe http:// ou https:// requis.' });
+      if (body.allowed_ips !== undefined) { const ips = str(body.allowed_ips, 1000).trim(); if (ips && !ips.split(',').map(x => x.trim()).filter(Boolean).every(x => net.isIP(x))) return sj(400, { error: 'Liste d’IP autorisées invalide.' }); }
       if (body.enabled !== undefined) db.prepare('UPDATE providers SET enabled=? WHERE id=?').run(body.enabled ? 1 : 0, id);
-      if (body.payout_cents !== undefined) db.prepare('UPDATE providers SET payout_cents=? WHERE id=?').run(+body.payout_cents || 0, id);
-      for (const col of ['wall_url', 'api_url', 'api_key', 'allowed_ips']) if (body[col] !== undefined) db.prepare(`UPDATE providers SET ${col}=? WHERE id=?`).run(body[col] || '', id);
+      if (body.payout_cents !== undefined) db.prepare('UPDATE providers SET payout_cents=? WHERE id=?').run(Math.max(0, Math.round(+body.payout_cents || 0)), id);
+      for (const col of ['wall_url', 'api_url', 'api_key', 'allowed_ips']) if (body[col] !== undefined) db.prepare(`UPDATE providers SET ${col}=? WHERE id=?`).run(str(body[col], 2000), id);
       if (body.integration_type) db.prepare('UPDATE providers SET integration_type=? WHERE id=?').run(['missions', 'offerwall', 'api'].includes(body.integration_type) ? body.integration_type : 'missions', id);
       if (body.postback_auth) db.prepare('UPDATE providers SET postback_auth=? WHERE id=?').run(['hmac', 'token', 'ip'].includes(body.postback_auth) ? body.postback_auth : 'hmac', id);
       if (body.validation_mode) db.prepare('UPDATE providers SET validation_mode=? WHERE id=?').run(body.validation_mode === 'manuel' ? 'manuel' : 'postback', id);
-      audit(user.id, 'provider_update', 'provider ' + id); return sendJson(res, 200, { ok: true });
+      audit(user.id, 'provider_update', 'provider ' + id); return sj(200, { ok: true });
     }
-    if (P === '/api/admin/categories' && M === 'GET') return sendJson(res, 200, { items: db.prepare('SELECT * FROM categories ORDER BY sort').all() });
+    if (P === '/api/admin/categories' && M === 'GET') return sj(200, { items: db.prepare('SELECT * FROM categories ORDER BY sort').all() });
     if (P === '/api/admin/categories' && M === 'POST') {
-      const id = db.prepare('INSERT INTO categories(slug,name,icon,enabled,sort) VALUES(?,?,?,?,?)').run(body.slug || uid(4), body.name, body.icon || '', body.enabled === false ? 0 : 1, +body.sort || 99).lastInsertRowid;
-      audit(user.id, 'category_create', body.name); return sendJson(res, 201, { ok: true, id });
+      const cname = str(body.name, 80).trim(), cslug = str(body.slug, 64).trim().toLowerCase();
+      if (!cname) return sj(400, { error: 'Nom de catégorie requis.' });
+      if (!/^[a-z0-9][a-z0-9_-]{1,62}$/.test(cslug)) return sj(400, { error: 'Slug invalide : lettres minuscules, chiffres, - et _ uniquement.' });
+      if (db.prepare('SELECT id FROM categories WHERE slug=?').get(cslug)) return sj(409, { error: 'Une catégorie avec ce slug existe déjà.' });
+      const id = db.prepare('INSERT INTO categories(slug,name,icon,enabled,sort) VALUES(?,?,?,?,?)').run(cslug, cname, str(body.icon, 100), body.enabled === false ? 0 : 1, Math.min(9999, Math.max(0, Math.round(+body.sort) || 99))).lastInsertRowid;
+      audit(user.id, 'category_create', cname); return sj(201, { ok: true, id });
     }
-    if (P.startsWith('/api/admin/categories/') && M === 'POST') { const id = +P.split('/')[4]; db.prepare('UPDATE categories SET enabled=? WHERE id=?').run(body.enabled ? 1 : 0, id); audit(user.id, 'category_toggle', '' + id); return sendJson(res, 200, { ok: true }); }
-    if (P === '/api/admin/missions' && M === 'GET') return sendJson(res, 200, { items: db.prepare('SELECT m.*, p.name provider_name, c.name category_name FROM missions m JOIN providers p ON p.id=m.provider_id JOIN categories c ON c.id=m.category_id ORDER BY m.id DESC').all() });
+    if (P.startsWith('/api/admin/categories/') && M === 'POST') { const id = +P.split('/')[4]; if (!db.prepare('SELECT id FROM categories WHERE id=?').get(id)) return sj(404, { error: 'Catégorie introuvable.' }); db.prepare('UPDATE categories SET enabled=? WHERE id=?').run(body.enabled ? 1 : 0, id); audit(user.id, 'category_toggle', '' + id); return sj(200, { ok: true }); }
+    if (P === '/api/admin/missions' && M === 'GET') return sj(200, { items: db.prepare('SELECT m.*, p.name provider_name, c.name category_name FROM missions m JOIN providers p ON p.id=m.provider_id JOIN categories c ON c.id=m.category_id ORDER BY m.id DESC').all() });
     if (P === '/api/admin/missions' && M === 'POST') {
+      const title = str(body.title, 160).trim(), reward = Math.round(+body.reward_cents || 0);
+      if (!title) return sj(400, { error: 'Titre de mission requis.' });
+      if (reward <= 0) return sj(400, { error: 'Récompense invalide : montant strictement positif requis.' });
+      if (!db.prepare('SELECT id FROM providers WHERE id=?').get(+body.provider_id)) return sj(400, { error: 'Fournisseur introuvable.' });
+      if (!db.prepare('SELECT id FROM categories WHERE id=?').get(+body.category_id)) return sj(400, { error: 'Catégorie introuvable.' });
+      if (!validHttpUrl(str(body.external_url, 2000).trim())) return sj(400, { error: 'Lien partenaire invalide : préfixe http:// ou https:// requis.' });
       const id = db.prepare('INSERT INTO missions(provider_id,category_id,title,description,reward_cents,points,conditions,duration,external_url,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
-        .run(+body.provider_id, +body.category_id, body.title, body.description || '', +body.reward_cents || 0, +body.reward_cents || 0, body.conditions || '', body.duration || '', body.external_url || '', now()).lastInsertRowid;
-      audit(user.id, 'mission_create', body.title); return sendJson(res, 201, { ok: true, id });
+        .run(+body.provider_id, +body.category_id, title, str(body.description, 2000), reward, reward, str(body.conditions, 1000), str(body.duration, 80), str(body.external_url, 2000).trim(), now()).lastInsertRowid;
+      audit(user.id, 'mission_create', title); return sj(201, { ok: true, id });
     }
-    if (P.startsWith('/api/admin/missions/') && M === 'POST') { const id = +P.split('/')[4]; db.prepare('UPDATE missions SET enabled=? WHERE id=?').run(body.enabled ? 1 : 0, id); audit(user.id, 'mission_toggle', '' + id); return sendJson(res, 200, { ok: true }); }
-    if (P === '/api/admin/conversions' && M === 'GET') return sendJson(res, 200, { items: db.prepare(`SELECT c.*, u.email, m.title, p.name provider_name FROM conversions c JOIN users u ON u.id=c.user_id JOIN missions m ON m.id=c.mission_id JOIN providers p ON p.id=c.provider_id ORDER BY c.id DESC LIMIT 200`).all() });
+    if (P.startsWith('/api/admin/missions/') && M === 'POST') { const id = +P.split('/')[4]; if (!db.prepare('SELECT id FROM missions WHERE id=?').get(id)) return sj(404, { error: 'Mission introuvable.' }); db.prepare('UPDATE missions SET enabled=? WHERE id=?').run(body.enabled ? 1 : 0, id); audit(user.id, 'mission_toggle', '' + id); return sj(200, { ok: true }); }
+    if (P === '/api/admin/conversions' && M === 'GET') return sj(200, { items: db.prepare(`SELECT c.*, u.email, m.title, p.name provider_name FROM conversions c JOIN users u ON u.id=c.user_id JOIN missions m ON m.id=c.mission_id JOIN providers p ON p.id=c.provider_id ORDER BY c.id DESC LIMIT 200`).all() });
     if (P.startsWith('/api/admin/conversions/') && M === 'POST') {
       const id = +P.split('/')[4]; const c = db.prepare('SELECT * FROM conversions WHERE id=?').get(id);
-      if (!c) return sendJson(res, 404, { error: 'Introuvable.' });
+      if (!c) return sj(404, { error: 'Introuvable.' });
       if (body.action === 'reverse' && c.status === 'validated') {
         c.reward_cents && ledger(c.user_id, 'reversal', -c.reward_cents, 'Annulation de conversion (admin)', 'conv:' + id);
         db.prepare("UPDATE conversions SET status='reversed', note='Annulée par admin' WHERE id=?").run(id);
         setSetting('treasury_cents', +getSetting('treasury_cents', 0) + c.reward_cents);
         notify(c.user_id, 'Récompense annulée', 'Une conversion a été annulée par le partenaire/admin.');
-        audit(user.id, 'conversion_reverse', 'conv ' + id); return sendJson(res, 200, { ok: true });
+        audit(user.id, 'conversion_reverse', 'conv ' + id); return sj(200, { ok: true });
       }
       if (body.action === 'validate' && c.status === 'pending') {
         const prov = db.prepare('SELECT * FROM providers WHERE id=?').get(c.provider_id);
         const r = validateConversion(c, +body.revenue_cents || (prov ? prov.payout_cents : 0));
-        audit(user.id, 'conversion_validate', 'conv ' + id); return sendJson(res, 200, r);
+        audit(user.id, 'conversion_validate', 'conv ' + id); return sj(200, r);
       }
-      return sendJson(res, 400, { error: 'Action impossible dans cet état.' });
+      return sj(400, { error: 'Action impossible dans cet état.' });
     }
-    if (P === '/api/admin/withdrawals' && M === 'GET') return sendJson(res, 200, { items: db.prepare('SELECT w.*, u.email, u.name FROM withdrawals w JOIN users u ON u.id=w.user_id ORDER BY w.id DESC LIMIT 100').all() });
+    if (P === '/api/admin/withdrawals' && M === 'GET') return sj(200, { items: db.prepare('SELECT w.*, u.email, u.name FROM withdrawals w JOIN users u ON u.id=w.user_id ORDER BY w.id DESC LIMIT 100').all() });
     if (P.startsWith('/api/admin/withdrawals/') && M === 'POST') {
       const id = +P.split('/')[4]; const w = db.prepare('SELECT * FROM withdrawals WHERE id=?').get(id);
-      if (!w || w.status !== 'pending') return sendJson(res, 400, { error: 'Demande déjà traitée.' });
+      if (!w || !['pending', 'approved'].includes(w.status)) return sj(400, { error: 'Demande déjà traitée.' });
       if (body.action === 'pay') { db.prepare("UPDATE withdrawals SET status='paid', processed_at=?, admin_note=? WHERE id=?").run(now(), body.note || 'Payé par l\u2019administrateur via son moyen de paiement', id); ledger(w.user_id, 'withdrawal_paid', 0, 'Retrait payé', 'w:' + id); notify(w.user_id, 'Retrait payé', `${eur(w.amount_cents)} traités.`); }
       else if (body.action === 'reject') { db.prepare("UPDATE withdrawals SET status='rejected', processed_at=?, admin_note=? WHERE id=?").run(now(), body.note || '', id); ledger(w.user_id, 'withdrawal_refund', w.amount_cents, 'Retrait refusé — remboursement du solde', 'w:' + id); notify(w.user_id, 'Retrait refusé', 'Le montant a été recrédité sur votre solde.'); }
       else if (body.action === 'approve') db.prepare("UPDATE withdrawals SET status='approved', admin_note=? WHERE id=?").run(body.note || '', id);
-      else return sendJson(res, 400, { error: 'Action inconnue.' });
-      audit(user.id, 'withdrawal_' + body.action, 'w ' + id); return sendJson(res, 200, { ok: true });
+      else return sj(400, { error: 'Action inconnue.' });
+      audit(user.id, 'withdrawal_' + body.action, 'w ' + id); return sj(200, { ok: true });
     }
-    if (P === '/api/admin/settings' && M === 'GET') return sendJson(res, 200, { settings: publicSettings(), treasury_cents: +getSetting('treasury_cents', 0), mail_configured: !!(process.env.SMTP_HOST || process.env.MAIL_WEBHOOK_URL), raw: Object.fromEntries(db.prepare('SELECT key,value FROM settings').all().map(r => [r.key, r.value])) });
+    if (P === '/api/admin/settings' && M === 'GET') return sj(200, { settings: publicSettings(), treasury_cents: +getSetting('treasury_cents', 0), mail_configured: !!(process.env.SMTP_HOST || process.env.MAIL_WEBHOOK_URL), raw: Object.fromEntries(db.prepare('SELECT key,value FROM settings').all().map(r => [r.key, r.value])) });
     if (P === '/api/admin/settings' && M === 'POST') {
-      for (const [k, v] of Object.entries(body)) if (v !== undefined) setSetting(k, v);
-      audit(user.id, 'settings_update', JSON.stringify(Object.keys(body))); return sendJson(res, 200, { ok: true });
+      const NUMKEYS = ['treasury_cents', 'withdraw_min_cents', 'palier_points', 'palier_reward_cents', 'bonus_weekly_1', 'bonus_weekly_2', 'bonus_weekly_3', 'bonus_monthly_1', 'bonus_monthly_2', 'bonus_monthly_3'];
+      for (const k of NUMKEYS) if (body[k] !== undefined) {
+        const v = Math.round(+body[k]);
+        if (!isFinite(v) || v < 0) return sj(400, { error: 'Valeur invalide pour « ' + k + ' » (entier positif requis).' });
+        setSetting(k, v);
+      }
+      if (body.withdraw_methods !== undefined) {
+        const m = str(body.withdraw_methods, 500).trim();
+        if (!m) return sj(400, { error: 'Indiquez au moins un moyen de retrait.' });
+        setSetting('withdraw_methods', m);
+      }
+      if (body.require_verified !== undefined) setSetting('require_verified', (body.require_verified === '1' || body.require_verified === 1 || body.require_verified === true) ? '1' : '0');
+      const TEXKEYS = { legal_editor: 200, legal_address: 500, legal_email: 254, legal_host: 500 };
+      for (const [k, max] of Object.entries(TEXKEYS)) if (body[k] !== undefined) {
+        const v = str(body[k], max).trim();
+        if (k === 'legal_email' && v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return sj(400, { error: 'Email légal invalide.' });
+        setSetting(k, v);
+      }
+      audit(user.id, 'settings_update', Object.keys(body).filter(k => [...NUMKEYS, 'withdraw_methods', 'require_verified', ...Object.keys(TEXKEYS)].includes(k)).join(','));
+      return sj(200, { ok: true });
     }
     if (P === '/api/admin/distribute-bonuses' && M === 'POST') {
       const type = body.period_type === 'monthly' ? 'monthly' : 'weekly';
-      const start = periodStart(type); let paid = 0;
+      const start = periodStart(type); let paid = 0, deferred = 0;
       for (const row of leaderboard(type).slice(0, 3)) {
-        const amount = +getSetting(`bonus_${type}_${row.rank}`, 0);
+        const amount = Math.max(0, Math.round(+getSetting(`bonus_${type}_${row.rank}`, 0) || 0));
         if (!amount) continue;
+        if (+getSetting('treasury_cents', 0) < amount) { notify(row.user_id, 'Bonus différé', 'Bonus de classement en attente de trésorerie.'); deferred++; continue; }
         try {
           db.prepare('INSERT INTO bonuses(user_id,period_type,period_start,rank,amount_cents,created_at) VALUES(?,?,?,?,?,?)').run(row.user_id, type, start, row.rank, amount, now());
         } catch { continue; } // idempotent : déjà distribué pour cette période
-        if (+getSetting('treasury_cents', 0) < amount) { notify(row.user_id, 'Bonus différé', 'Bonus de classement en attente de trésorerie.'); continue; }
         setSetting('treasury_cents', +getSetting('treasury_cents', 0) - amount);
         db.prepare('UPDATE users SET bonus_total_cents=bonus_total_cents+? WHERE id=?').run(amount, row.user_id);
         ledger(row.user_id, 'bonus', amount, `Bonus classement ${type === 'weekly' ? 'hebdomadaire' : 'mensuel'} — rang ${row.rank}`, 'bonus');
         notify(row.user_id, 'Bonus de classement', `Rang ${row.rank} : +${eur(amount)} !`);
         paid++;
       }
-      audit(user.id, 'bonuses_distributed', type + ' x' + paid);
-      return sendJson(res, 200, { ok: true, paid, message: `${paid} bonus distribué(s) pour la période en cours (idempotent).` });
+      audit(user.id, 'bonuses_distributed', type + ' x' + paid + ' différés:' + deferred);
+      return sj(200, { ok: true, paid, deferred, message: `${paid} bonus distribué(s) pour la période en cours (idempotent).` + (deferred ? ` ${deferred} différé(s) faute de trésorerie : relancez la distribution après avoir alimenté la trésorerie.` : '') });
     }
-    if (P === '/api/admin/support' && M === 'GET') return sendJson(res, 200, { items: db.prepare('SELECT s.*, u.email FROM support_messages s JOIN users u ON u.id=s.user_id ORDER BY s.id DESC LIMIT 100').all() });
-    if (P === '/api/admin/audit' && M === 'GET') return sendJson(res, 200, { items: db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 100').all() });
-    return sendJson(res, 404, { error: 'Route admin introuvable.' });
+    if (P === '/api/admin/support' && M === 'GET') return sj(200, { items: db.prepare('SELECT s.*, u.email FROM support_messages s JOIN users u ON u.id=s.user_id ORDER BY s.id DESC LIMIT 100').all() });
+    if (P === '/api/admin/audit' && M === 'GET') return sj(200, { items: db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 100').all() });
+    return sj(404, { error: 'Route admin introuvable.' });
   }
-  return sendJson(res, 404, { error: 'Introuvable.' });
+  return sj(404, { error: 'Introuvable.' });
 }
 
 /* Postback partenaire (hors session utilisateur).
@@ -638,16 +791,18 @@ async function api(req, res, url) {
    ne peut jamais être crédité deux fois. Si la conversion n'existe pas encore (mur d'offres),
    elle est créée automatiquement pour l'utilisateur. */
 async function postback(req, res, slug) {
+  const sj = (code, obj) => sendJson(res, code, obj, req);
   const body = await readBody(req);
   const prov = db.prepare('SELECT * FROM providers WHERE slug=? AND enabled=1').get(slug);
-  if (!prov) return sendJson(res, 404, { error: 'Fournisseur inconnu/inactif.' });
-  const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  if (!prov) return sj(404, { error: 'Fournisseur inconnu/inactif.' });
+  const ip = clientIp(req);
   const extId = String(body.external_id || body.transaction_id || body.tx_id || '');
   const userId = body.user_id || body.uid || '';
   const rawStatus = String(body.status || '').toLowerCase();
   const mode = prov.postback_auth || 'hmac';
   let authOk = false;
-  if (mode === 'token') authOk = String(body.token || req.headers['x-postback-token'] || '') === prov.postback_secret;
+  if (!prov.postback_secret && mode !== 'ip') return sj(401, { error: 'Fournisseur mal configuré : secret postback manquant. Réauthentification refusée.' });
+  if (mode === 'token') authOk = !!prov.postback_secret && String(body.token || req.headers['x-postback-token'] || '') === prov.postback_secret;
   else if (mode === 'ip') authOk = (prov.allowed_ips || '').split(',').map(x => x.trim()).filter(Boolean).includes(ip);
   else {
     const payload = `${extId}.${userId}.${body.status}`;
@@ -655,13 +810,13 @@ async function postback(req, res, slug) {
     const got = String(body.signature || '');
     authOk = got.length === expect.length && crypto.timingSafeEqual(Buffer.from(expect), Buffer.from(got));
   }
-  if (!authOk) return sendJson(res, 401, { error: 'Authentification du postback refusée.' });
-  const rewardFromBody = Math.round(body.reward_cents ?? body.amount_cents ?? body.payout_cents ?? ((body.reward_eur ?? body.payout ?? body.reward ?? 0) * 100));
+  if (!authOk) return sj(401, { error: 'Authentification du postback refusée.' });
+  const rewardFromBody = Math.max(0, Math.round(body.reward_cents ?? body.amount_cents ?? body.payout_cents ?? ((body.reward_eur ?? body.payout ?? body.reward ?? 0) * 100)));
   let conv = extId ? db.prepare('SELECT * FROM conversions WHERE provider_id=? AND external_id=?').get(prov.id, extId) : null;
   if (!conv) {
-    if (!extId || !userId || !rewardFromBody) return sendJson(res, 404, { error: 'Conversion inconnue : identifiant, utilisateur et montant requis.' });
+    if (!extId || !userId || !rewardFromBody) return sj(404, { error: 'Conversion inconnue : identifiant, utilisateur et montant requis.' });
     const usr = db.prepare('SELECT id FROM users WHERE id=?').get(userId);
-    if (!usr) return sendJson(res, 404, { error: 'Utilisateur inconnu.' });
+    if (!usr) return sj(404, { error: 'Utilisateur inconnu.' });
     let mission = db.prepare("SELECT id FROM missions WHERE provider_id=? AND external_id='__postback__'").get(prov.id);
     if (!mission) {
       const cat = db.prepare("SELECT id FROM categories WHERE slug='offres'").get() || db.prepare('SELECT id FROM categories ORDER BY sort LIMIT 1').get();
@@ -674,18 +829,18 @@ async function postback(req, res, slug) {
     conv = db.prepare('SELECT * FROM conversions WHERE id=?').get(cid);
     db.prepare('UPDATE users SET pending_cents=pending_cents+? WHERE id=?').run(rewardFromBody, usr.id);
   }
-  if (conv.status !== 'pending') return sendJson(res, 200, { ok: true, duplicate: true });
+  if (conv.status !== 'pending') return sj(200, { ok: true, duplicate: true });
   if (['validated', 'completed', 'complete', 'approved', 'success', '1', 'true'].includes(rawStatus)) {
-    const revenue = Math.round(body.revenue_cents ?? prov.payout_cents ?? 0);
+    const revenue = Math.max(0, Math.round(body.revenue_cents ?? prov.payout_cents ?? 0));
     const r = validateConversion(conv, revenue);
-    return sendJson(res, 200, { ok: true, ...r });
+    return sj(200, { ok: true, ...r });
   }
   if (['rejected', 'denied', 'refused', '0', 'false', 'cancelled', 'canceled'].includes(rawStatus)) {
     db.prepare("UPDATE conversions SET status='rejected', note='Refusée par le partenaire' WHERE id=?").run(conv.id);
     db.prepare('UPDATE users SET pending_cents=MAX(pending_cents-?,0) WHERE id=?').run(conv.reward_cents, conv.user_id);
-    return sendJson(res, 200, { ok: true });
+    return sj(200, { ok: true });
   }
-  return sendJson(res, 400, { error: 'Statut inconnu.' });
+  return sj(400, { error: 'Statut inconnu.' });
 }
 
 /* Synchro automatique des fournisseurs API toutes les 20 minutes. */
@@ -699,18 +854,39 @@ setInterval(() => {
 /* ---------------- Serveur ---------------- */
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://localhost');
+  let url;
+  try { url = new URL(req.url, 'http://localhost'); } catch { return sendJson(res, 400, { error: 'Requête invalide.' }, req); }
   try {
-    if (url.pathname === '/health') return sendJson(res, 200, { ok: true, app: 'Takecash' });
-    if (url.pathname.startsWith('/api/postback/')) return postback(req, res, url.pathname.split('/')[3]);
+    if (url.pathname === '/health') return sendJson(res, 200, { ok: true, app: 'Takecash' }, req);
+    if (url.pathname.startsWith('/api/postback/')) return postback(req, res, decodeURIComponent(url.pathname.split('/')[3] || ''));
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
-    const rel = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\//, '');
-    const file = path.join(PUBLIC_DIR, rel);
-    if (file.startsWith(PUBLIC_DIR) && fs.existsSync(file) && fs.statSync(file).isFile()) {
-      res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
-      return res.end(fs.readFileSync(file));
+    if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { error: 'Méthode non autorisée.' }, req);
+    let rel = 'index.html';
+    if (url.pathname !== '/') {
+      try { rel = decodeURIComponent(url.pathname.replace(/^\//, '')); } catch { return sendJson(res, 400, { error: 'Requête invalide.' }, req); }
     }
-    res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' }); res.end(fs.readFileSync(path.join(PUBLIC_DIR, 'index.html')));
-  } catch (e) { console.error(e); sendJson(res, 500, { error: 'Erreur interne.' }); }
+    const file = path.resolve(PUBLIC_DIR, rel);
+    if ((file === PUBLIC_DIR || file.startsWith(PUBLIC_DIR + path.sep)) && fs.existsSync(file) && fs.statSync(file).isFile()) {
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store', ...securityHeaders(req) });
+      return res.end(req.method === 'HEAD' ? undefined : fs.readFileSync(file));
+    }
+    res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store', ...securityHeaders(req) });
+    return res.end(req.method === 'HEAD' ? undefined : fs.readFileSync(path.join(PUBLIC_DIR, 'index.html')));
+  } catch (e) {
+    if (e && e.code === 'PAYLOAD_TOO_LARGE') return sendJson(res, 413, { error: 'Requête trop volumineuse.' }, req);
+    console.error(e);
+    if (!res.headersSent) sendJson(res, 500, { error: 'Erreur interne.' }, req);
+  }
 });
+server.on('error', (e) => { console.error('[Takecash] Erreur serveur:', e.message); process.exitCode = 1; });
 server.listen(PORT, HOST, () => console.log(`[Takecash] http://${HOST}:${PORT} — le premier compte créé devient administrateur.`));
+/* Arrêt propre (déploiement/redémarrage sans corruption de la base) */
+let shuttingDown = false;
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, () => {
+    if (shuttingDown) return; shuttingDown = true;
+    console.log('[Takecash] Arrêt en cours (' + sig + ')…');
+    server.close(() => { try { db.close(); } catch {} process.exit(0); });
+    setTimeout(() => process.exit(0), 5000).unref();
+  });
+}

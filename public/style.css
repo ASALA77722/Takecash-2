@@ -6,6 +6,7 @@
   --txt:#f2f4f7; --mut:#9aa3b2; --txt2:#c7cedb;
   --accent:#ffffff; --accent_hover:#d9dee6; --accent_txt:#0c0e11;
   --radius:12px; --shadow:0 1px 2px rgba(0,0,0,.35);
+  --green:#8fd6a8; --red:#f0a49c;
 }
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}

@@ -1,0 +1,256 @@
+'use strict';
+/* Tests de publication Takecash : serveur réel sur base temporaire, aucun cookie
+   (jeton Bearer uniquement, comme sur mobile dans une iframe). */
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const ROOT = path.join(__dirname, '..');
+
+async function startServer(port, extraEnv = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'takecash-test-'));
+  const dbPath = path.join(dir, 'test.db');
+  const env = { ...process.env, PORT: String(port), DATABASE_PATH: dbPath, APP_URL: `http://127.0.0.1:${port}` };
+  for (const k of ['ADMIN_EMAIL', 'ADMIN_PASSWORD', 'ADMIN_NAME', 'ADMIN_DOB', 'SMTP_HOST', 'MAIL_WEBHOOK_URL', 'TRUST_PROXY']) delete env[k];
+  Object.assign(env, extraEnv);
+  const proc = spawn(process.execPath, ['server.js'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let logs = '';
+  proc.stdout.on('data', d => { logs += d; });
+  proc.stderr.on('data', d => { logs += d; });
+  const base = `http://127.0.0.1:${port}`;
+  const deadline = Date.now() + 15000;
+  for (;;) {
+    try { const r = await fetch(base + '/health'); if (r.ok) break; } catch {}
+    if (Date.now() > deadline) { proc.kill(); throw new Error('Serveur non démarré. Logs:\n' + logs); }
+    await new Promise(r => setTimeout(r, 200));
+  }
+  return { proc, base, dbPath, logs: () => logs };
+}
+
+async function req(base, p, { method = 'GET', body, token } = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (method === 'POST') headers['X-Takecash'] = '1';
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const r = await fetch(base + p, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await r.text();
+  let json = {};
+  try { json = JSON.parse(text); } catch {}
+  return { status: r.status, body: json, headers: r.headers, text };
+}
+
+test('parcours complet de publication', async () => {
+  // Relais email factice local pour capturer les vrais liens envoyés (vérification / réinitialisation)
+  const mails = [];
+  const mailServer = http.createServer((rq, rs) => {
+    let d = ''; rq.on('data', c => { d += c; }); rq.on('end', () => {
+      try { mails.push(JSON.parse(d)); } catch {}
+      rs.writeHead(200, { 'Content-Type': 'application/json' }); rs.end('{}');
+    });
+  });
+  await new Promise(r => mailServer.listen(3198, '127.0.0.1', r));
+  const waitMail = async (frag, to) => {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      const m = mails.find(x => (!to || x.to === to) && (x.text || '').includes(frag));
+      if (m) return m;
+      await new Promise(r => setTimeout(r, 100));
+    }
+    throw new Error('Email non reçu: ' + frag);
+  };
+
+  const { proc, base } = await startServer(3196, { MAIL_WEBHOOK_URL: 'http://127.0.0.1:3198/mail' });
+  try {
+    // 1) Premier compte = administrateur, session par jeton sans cookie
+    let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Admin Test', email: 'admin@test.fr', password: 'password123', dob: '1990-01-01', accept_terms: true } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(r.body.user.role, 'admin');
+    const adminTok = r.body.token; assert.ok(adminTok);
+    const adminId = r.body.user.id;
+    r = await req(base, '/api/me', { token: adminTok });
+    assert.equal(r.body.user.email, 'admin@test.fr');
+    assert.ok(!JSON.stringify(r.body.palier).includes('palier_reward_cents'), 'le montant du palier ne doit jamais fuiter côté utilisateur');
+    r = await req(base, '/api/public');
+    assert.ok(!JSON.stringify(r.body.settings).includes('palier_reward_cents'));
+
+    // Inscription refusée : date invalide / futur (contournement API)
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'X', email: 'bad-date@test.fr', password: 'password123', dob: 'garbage', accept_terms: true } });
+    assert.equal(r.status, 400);
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'X', email: 'future@test.fr', password: 'password123', dob: '2099-01-01', accept_terms: true } });
+    assert.equal(r.status, 400);
+
+    // Utilisatrice Alice
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Alice', email: 'alice@test.fr', password: 'password123', dob: '1995-05-05', accept_terms: true } });
+    assert.equal(r.status, 201);
+    let aliceTok = r.body.token; const aliceId = r.body.user.id;
+    r = await req(base, '/api/admin/overview', { token: aliceTok });
+    assert.equal(r.status, 403, 'un non-admin ne doit pas accéder à l’administration');
+
+    // 2) Fournisseur manuel : slug validé, doublon = 409 (pas 500)
+    r = await req(base, '/api/admin/providers', { method: 'POST', token: adminTok, body: { slug: 'Bad Slug!', name: 'B', requires_cash_rewards: true } });
+    assert.equal(r.status, 400);
+    r = await req(base, '/api/admin/providers', { method: 'POST', token: adminTok, body: { slug: 'manuel-test', name: 'Partenaire manuel', requires_cash_rewards: true, enabled: true, validation_mode: 'manuel', payout_cents: 100 } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const provId = r.body.id;
+    r = await req(base, '/api/admin/providers', { method: 'POST', token: adminTok, body: { slug: 'manuel-test', name: 'Doublon', requires_cash_rewards: true } });
+    assert.equal(r.status, 409);
+
+    // Catégorie en doublon = 409 ; mission à 0 € = 400 ; mission valide
+    r = await req(base, '/api/admin/categories', { method: 'POST', token: adminTok, body: { slug: 'videos', name: 'Doublon' } });
+    assert.equal(r.status, 409);
+    const pub = (await req(base, '/api/public')).body;
+    const catVideos = pub.categories.find(c => c.slug === 'videos').id;
+    r = await req(base, '/api/admin/missions', { method: 'POST', token: adminTok, body: { title: 'Gratuite', provider_id: provId, category_id: catVideos, reward_cents: 0 } });
+    assert.equal(r.status, 400);
+    r = await req(base, '/api/admin/missions', { method: 'POST', token: adminTok, body: { title: 'Mission test', provider_id: provId, category_id: catVideos, reward_cents: 250 } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const missionId = r.body.id;
+
+    // 3) Démarrage par jeton seul, anti-doublon pending, complétion manuelle, validation admin
+    r = await req(base, '/api/missions/start', { method: 'POST', token: aliceTok, body: { mission_id: missionId } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const convId = r.body.conversion_id;
+    r = await req(base, '/api/missions/start', { method: 'POST', token: aliceTok, body: { mission_id: missionId } });
+    assert.equal(r.status, 409, 'double démarrage de la même mission refusé');
+    r = await req(base, `/api/conversions/${convId}/complete`, { method: 'POST', token: aliceTok, body: {} });
+    assert.equal(r.status, 200);
+    r = await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { treasury_cents: 1000 } });
+    assert.equal(r.status, 200);
+    r = await req(base, `/api/admin/conversions/${convId}`, { method: 'POST', token: adminTok, body: { action: 'validate', revenue_cents: 400 } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    r = await req(base, '/api/wallet', { token: aliceTok });
+    assert.equal(r.body.user.balance_cents, 250);
+
+    // 4) Retraits : montant nul refusé, puis retrait réel payé par l'admin
+    await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { withdraw_min_cents: 200 } });
+    r = await req(base, '/api/withdrawals', { method: 'POST', token: aliceTok, body: { amount_cents: 0, method: 'PayPal', method_detail: 'alice@test.fr' } });
+    assert.equal(r.status, 400);
+    r = await req(base, '/api/withdrawals', { method: 'POST', token: aliceTok, body: { amount_cents: 200, method: 'PayPal', method_detail: 'alice@test.fr' } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const wid = r.body.id;
+    r = await req(base, `/api/admin/withdrawals/${wid}`, { method: 'POST', token: adminTok, body: { action: 'pay' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+
+    // 5) Paramètres : clé inconnue ignorée (liste blanche)
+    r = await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { evil_key: 'x', treasury_cents: 150 } });
+    assert.equal(r.status, 200);
+    r = await req(base, '/api/admin/settings', { token: adminTok });
+    assert.equal(r.body.raw.evil_key, undefined);
+    assert.equal(r.body.raw.treasury_cents, '150');
+
+    // 6) Bonus différé faute de trésorerie puis versé au second essai (non perdu)
+    await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { bonus_weekly_1: 300 } });
+    r = await req(base, '/api/admin/distribute-bonuses', { method: 'POST', token: adminTok, body: { period_type: 'weekly' } });
+    assert.equal(r.body.paid, 0); assert.equal(r.body.deferred, 1);
+    await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { treasury_cents: 1000 } });
+    r = await req(base, '/api/admin/distribute-bonuses', { method: 'POST', token: adminTok, body: { period_type: 'weekly' } });
+    assert.equal(r.body.paid, 1, JSON.stringify(r.body));
+    r = await req(base, '/api/wallet', { token: aliceTok });
+    assert.equal(r.body.user.balance_cents, 350, '50 restants + 300 de bonus');
+
+    // 7) Anti-verrouillage : le dernier admin ne peut pas se rétrograder
+    r = await req(base, `/api/admin/users/${adminId}`, { method: 'POST', token: adminTok, body: { role: 'user' } });
+    assert.equal(r.status, 400);
+
+    // 8) Le mot de passe défini par l'admin n'apparaît jamais dans le journal d'audit
+    r = await req(base, `/api/admin/users/${aliceId}`, { method: 'POST', token: adminTok, body: { reset_password: 'NouveauMotDePasse42' } });
+    assert.equal(r.status, 200);
+    r = await req(base, '/api/admin/audit', { token: adminTok });
+    assert.ok(!JSON.stringify(r.body.items).includes('NouveauMotDePasse42'));
+    r = await req(base, '/api/auth/login', { method: 'POST', body: { email: 'alice@test.fr', password: 'NouveauMotDePasse42' } });
+    assert.equal(r.status, 200);
+    aliceTok = r.body.token; // nouvelle session (l'admin a révoqué les anciennes)
+
+    // 9) Postback token : mauvais token refusé, bon token crédite une fois, rejeu ignoré
+    r = await req(base, '/api/admin/providers', { method: 'POST', token: adminTok, body: { slug: 'jeton-test', name: 'Réseau jeton', requires_cash_rewards: true, enabled: true, postback_auth: 'token', postback_secret: 'secret-test', payout_cents: 50 } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const pb = (body) => fetch(base + '/api/postback/jeton-test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    let pr = await pb({ external_id: 'tx1', user_id: aliceId, status: 'validated', reward_cents: 120, token: 'mauvais' });
+    assert.equal(pr.status, 401);
+    pr = await pb({ external_id: 'tx1', user_id: aliceId, status: 'validated', reward_cents: 120, token: 'secret-test' });
+    assert.equal(pr.status, 200);
+    pr = await pb({ external_id: 'tx1', user_id: aliceId, status: 'validated', reward_cents: 120, token: 'secret-test' });
+    const pb2 = await pr.json();
+    assert.equal(pb2.duplicate, true);
+    r = await req(base, '/api/wallet', { token: aliceTok });
+    assert.equal(r.body.user.balance_cents, 470);
+
+    // 10) Emails réels via relais : vérification puis réinitialisation qui révoque les sessions
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Bob', email: 'bob@test.fr', password: 'password123', dob: '1988-03-03', accept_terms: true } });
+    assert.equal(r.status, 201);
+    const bobTok = r.body.token;
+    const vmail = await waitMail('/#/verify/', 'bob@test.fr');
+    const vtok = (vmail.text.match(/#\/verify\/([a-f0-9]+)/) || [])[1];
+    assert.ok(vtok);
+    r = await req(base, '/api/auth/verify', { method: 'POST', body: { token: vtok } });
+    assert.equal(r.status, 200);
+    r = await req(base, '/api/me', { token: bobTok });
+    assert.equal(r.body.user.email_verified, true);
+    r = await req(base, '/api/auth/verify', { method: 'POST', body: { token: vtok } });
+    assert.equal(r.status, 400, 'lien de vérification à usage unique');
+
+    r = await req(base, '/api/auth/forgot', { method: 'POST', body: { email: 'bob@test.fr' } });
+    assert.equal(r.status, 200);
+    assert.ok(!('mail_sent' in r.body), 'réponse générique : pas d’énumération de comptes');
+    const rmail = await waitMail('/#/reset/', 'bob@test.fr');
+    const rtok = (rmail.text.match(/#\/reset\/([a-f0-9]+)/) || [])[1];
+    assert.ok(rtok);
+    r = await req(base, '/api/auth/reset', { method: 'POST', body: { token: rtok, password: 'BobNouveauMotDePasse1' } });
+    assert.equal(r.status, 200);
+    r = await req(base, '/api/me', { token: bobTok });
+    assert.equal(r.body.user, null, 'l’ancienne session de Bob doit être révoquée après réinitialisation');
+    r = await req(base, '/api/auth/login', { method: 'POST', body: { email: 'bob@test.fr', password: 'BobNouveauMotDePasse1' } });
+    assert.equal(r.status, 200);
+    const bobTok2 = r.body.token;
+
+    // 11) RGPD : export puis suppression (mot de passe requis)
+    r = await req(base, '/api/account/export', { token: bobTok2 });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.user.email, 'bob@test.fr');
+    r = await req(base, '/api/account/delete', { method: 'POST', token: bobTok2, body: { password: 'mauvais-mot-de-passe' } });
+    assert.equal(r.status, 401);
+    r = await req(base, '/api/account/delete', { method: 'POST', token: bobTok2, body: { password: 'BobNouveauMotDePasse1' } });
+    assert.equal(r.status, 200);
+    r = await req(base, '/api/me', { token: bobTok2 });
+    assert.equal(r.body.user, null);
+
+    // 12) Coordonnées légales : validées et publiées via /api/public
+    r = await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { legal_email: 'pas-un-email' } });
+    assert.equal(r.status, 400);
+    r = await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { legal_editor: 'Takecash Test', legal_email: 'contact@test.fr' } });
+    assert.equal(r.status, 200);
+    r = await req(base, '/api/public');
+    assert.equal(r.body.settings.legal_editor, 'Takecash Test');
+    assert.equal(r.body.settings.legal_email, 'contact@test.fr');
+  } finally {
+    proc.kill();
+    mailServer.close();
+  }
+});
+
+test('headers de sécurité et fichiers statiques', async () => {
+  const { proc, base } = await startServer(3197);
+  try {
+    let r = await fetch(base + '/');
+    const html = await r.text();
+    assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+    const csp = r.headers.get('content-security-policy') || '';
+    assert.ok(csp.includes("script-src 'self'"), csp);
+    assert.ok(csp.includes('frame-src'), 'le mur d’offres partenaire doit rester intégrable');
+    assert.ok(html.includes('Takecash'));
+    r = await fetch(base + '/%2e%2e/server.js');
+    const t = await r.text();
+    assert.ok(!t.includes('DatabaseSync'), 'aucune traversée vers le code serveur');
+    r = await fetch(base + '/app.js');
+    assert.equal(r.status, 200);
+    assert.ok((await r.text()).includes('tc_token'));
+    r = await fetch(base + '/', { method: 'HEAD' });
+    assert.equal(r.status, 200);
+    assert.equal(await r.text(), '');
+    r = await fetch(base + '/api/inconnu');
+    assert.equal(r.status, 401); // non connecté et route inconnue : refus explicite
+  } finally { proc.kill(); }
+});
