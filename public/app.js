@@ -30,10 +30,10 @@ function palierBar(info){
   if (!info || !info.palier_points) return '';
   const pct = info.progress_pct ?? 0;
   const line = info.claimed
-    ? `✅ Palier atteint : <strong>+${eur(info.palier_reward_cents)}</strong> reçu le ${dateFR(info.claimed_at)}`
+    ? `✅ Palier atteint le ${dateFR(info.claimed_at)} — merci !`
     : info.can_claim
-      ? `🏆 Palier atteint ! <strong>+${eur(info.palier_reward_cents)}</strong> à réclamer.`
-      : `<strong>${fmtPts(info.points)}</strong> / ${fmtPts(info.palier_points)} points — plus que <strong>${fmtPts(info.remaining)}</strong> avant <strong>+${eur(info.palier_reward_cents)}</strong>`;
+      ? `🏆 Palier atteint ! Vous pouvez réclamer votre récompense.`
+      : `<strong>${fmtPts(info.points)}</strong> / ${fmtPts(info.palier_points)} points — plus que <strong>${fmtPts(info.remaining)}</strong> avant le palier`;
   return `<div class="card" style="margin-top:16px;border-color:#2f6b45">
     <div class="rowflex" style="justify-content:space-between"><h3 style="margin:0">🎯 Palier : ${fmtPts(info.palier_points)} points</h3><span class="badge gold">${pct} %</span></div>
     <div class="progress" style="margin:12px 0;height:14px"><i style="width:${pct}%"></i></div>
@@ -104,6 +104,7 @@ async function vLeaderboard(){
     const podium=[d.rows[1],d.rows[0],d.rows[2]].filter(Boolean);
     $('#app').innerHTML = `<h1>🏆 Classement ${type==='weekly'?'hebdomadaire':'mensuel'}</h1>
     <div class="tabs"><button class="tab ${type==='weekly'?'active':''}" data-t="weekly">Cette semaine</button><button class="tab ${type==='monthly'?'active':''}" data-t="monthly">Ce mois-ci</button></div>
+    ${palierBar(d.palier)}
     <div class="alert">📌 <strong>Règles :</strong> 1 point = 1 centime de récompense de mission validée. Participation <strong>gratuite</strong>, aucune mise requise. Bonus du podium (financés par les revenus publicitaires, versés en plus des récompenses promises) : <strong>1<sup>er</sup> ${eur(bonuses[0])} · 2<sup>e</sup> ${eur(bonuses[1])} · 3<sup>e</sup> ${eur(bonuses[2])}</strong>. Les récompenses de missions validées sont toujours dues intégralement.</div>
     ${podium.length>=3?`<div class="podium">${podium.map(p=>`<div class="pod ${p.rank===1?'first':''}"><div class="place">${medal(p)}</div><strong>${esc(p.name)}</strong><br><span class="pts">${p.points} pts</span><br><span class="muted small">Bonus : ${eur(bonuses[p.rank-1])}</span></div>`).join('')}</div>`:''}
     <div class="card"><table><tr><th>#</th><th>Utilisateur</th><th>Points</th><th>Gains missions</th></tr>
@@ -111,6 +112,7 @@ async function vLeaderboard(){
     </table></div>
     ${d.mine?`<p class="center" style="margin-top:16px">Votre position : <strong>#${d.mine.rank}</strong> — ${d.mine.points} points</p>`:`<p class="center muted">Connectez-vous pour voir votre position personnelle.</p>`}`;
     document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{ type=b.dataset.t; sessionStorage.setItem('tc_lb',type); draw(); });
+    bindPalier(()=>draw());
   };
   draw();
 }
@@ -345,7 +347,7 @@ async function vAdmin(){
         <label>Moyens de retrait (séparés par des virgules)<input name="withdraw_methods" value="${esc(r.withdraw_methods||'')}"></label>
         <h4>🎯 Palier de points (barre de progression)</h4>
         <label>Points nécessaires pour débloquer la récompense<input name="palier_points" type="number" min="0" value="${r.palier_points||1500000}"></label>
-        <label>Récompense du palier (€)<input name="palier_reward_eur" type="number" step="0.01" min="0" value="${((+r.palier_reward_cents||2500)/100).toFixed(2)}"></label>
+        <label>Récompense du palier (€)<input name="palier_reward_eur" type="number" step="0.01" min="0" value="${((+r.palier_reward_cents||0)/100).toFixed(2)}"></label>
         <h4>Bonus de classement hebdomadaire (€)</h4>
         <label>1er<input name="bonus_weekly_1" type="number" step="1" value="${r.bonus_weekly_1||0}"></label><label>2e<input name="bonus_weekly_2" type="number" step="1" value="${r.bonus_weekly_2||0}"></label><label>3e<input name="bonus_weekly_3" type="number" step="1" value="${r.bonus_weekly_3||0}"></label>
         <h4>Bonus mensuel (€)</h4>

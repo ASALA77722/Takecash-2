@@ -208,7 +208,7 @@ function validateConversion(conv, revenueCents) {
      dans l'environnement et qu'aucun administrateur n'existe encore. */
 function seed() {
   const defaults = { withdraw_min_cents: 500, withdraw_methods: 'PayPal,Virement bancaire', treasury_cents: 0, revenue_total_cents: 0,
-    bonus_weekly_1: 0, bonus_weekly_2: 0, bonus_weekly_3: 0, bonus_monthly_1: 0, bonus_monthly_2: 0, bonus_monthly_3: 0, require_verified: 0, palier_points: 1500000, palier_reward_cents: 2500 };
+    bonus_weekly_1: 0, bonus_weekly_2: 0, bonus_weekly_3: 0, bonus_monthly_1: 0, bonus_monthly_2: 0, bonus_monthly_3: 0, require_verified: 0, palier_points: 1500000, palier_reward_cents: 0 };
   for (const [k, v] of Object.entries(defaults)) if (getSetting(k, null) === null) setSetting(k, v);
   if (db.prepare('SELECT COUNT(*) c FROM categories').get().c === 0) {
     const cats = [
@@ -246,7 +246,7 @@ const pubUser = (u) => u && ({ id: u.id, email: u.email, name: u.name, dob: u.do
   balance_cents: u.balance_cents, pending_cents: u.pending_cents, total_earned_cents: u.total_earned_cents, bonus_total_cents: u.bonus_total_cents, flagged: u.flagged });
 const totalPoints = (uid) => db.prepare("SELECT COALESCE(SUM(points),0) p FROM conversions WHERE user_id=? AND status='validated'").get(uid).p;
 function palierInfo(userId) {
-  const threshold = +getSetting('palier_points', 1500000), reward = +getSetting('palier_reward_cents', 2500);
+  const threshold = +getSetting('palier_points', 1500000), reward = +getSetting('palier_reward_cents', 0);
   const points = userId ? totalPoints(userId) : 0;
   const claim = userId ? db.prepare('SELECT * FROM palier_claims WHERE user_id=?').get(userId) : null;
   return { palier_points: threshold, palier_reward_cents: reward, points, progress_pct: threshold > 0 ? Math.min(100, Math.floor(points / threshold * 100)) : 0,
@@ -261,7 +261,7 @@ function leaderboard(type) {
 }
 function publicSettings() {
   return { withdraw_min_cents: +getSetting('withdraw_min_cents', 500), withdraw_methods: getSetting('withdraw_methods', 'PayPal,Virement bancaire').split(',').map(s => s.trim()).filter(Boolean),
-    bonus_weekly: [1, 2, 3].map(i => +getSetting('bonus_weekly_' + i, 0)), bonus_monthly: [1, 2, 3].map(i => +getSetting('bonus_monthly_' + i, 0)), require_verified: getSetting('require_verified', '0') === '1', palier_points: +getSetting('palier_points', 1500000), palier_reward_cents: +getSetting('palier_reward_cents', 2500) };
+    bonus_weekly: [1, 2, 3].map(i => +getSetting('bonus_weekly_' + i, 0)), bonus_monthly: [1, 2, 3].map(i => +getSetting('bonus_monthly_' + i, 0)), require_verified: getSetting('require_verified', '0') === '1', palier_points: +getSetting('palier_points', 1500000), palier_reward_cents: +getSetting('palier_reward_cents', 0) };
 }
 
 /* ---------------- API ---------------- */
@@ -281,7 +281,7 @@ async function api(req, res, url) {
     const type = url.searchParams.get('type') === 'monthly' ? 'monthly' : 'weekly';
     const rows = leaderboard(type);
     const mine = user ? (rows.find(r => r.user_id === user.id) || null) : null;
-    return sendJson(res, 200, { type, rows, mine, settings: publicSettings(), period_start: periodStart(type) });
+    return sendJson(res, 200, { type, rows, mine, palier: palierInfo(user ? user.id : null), settings: publicSettings(), period_start: periodStart(type) });
   }
   if (P === '/api/auth/register' && M === 'POST') {
     if (rateLimited('reg:' + ip, 5, 3600e3)) return sendJson(res, 429, { error: 'Trop de tentatives. Réessayez plus tard.' });
