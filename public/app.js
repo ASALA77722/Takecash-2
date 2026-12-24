@@ -27,36 +27,23 @@ function verifyBanner(){
 /* ---------- Pages publiques ---------- */
 async function vHome(){
   const pub = await getPublic();
-  const lb = pub.leaderboard_weekly || [];
-  const podium = lb.slice(0,3);
-  const podOrder = [podium[1], podium[0], podium[2]].filter(Boolean);
-  const medal = r => r.rank===1?'🥇':r.rank===2?'🥈':'🥉';
-  const ways = pub.categories.map(c=>`<div class="card stat"><span style="font-size:30px">${c.icon}</span><h3>${esc(c.name)}</h3><p class="muted">${c.missions.length? c.missions.length+' mission(s) disponible(s), jusqu’à '+eur(Math.max(...c.missions.map(m=>m.reward_cents))) : 'Aucune mission active pour le moment.'}</p><a href="#/missions">Voir les missions →</a></div>`).join('');
+  const missions = pub.categories.flatMap(c => c.missions).slice(0, 6);
   $('#app').innerHTML = `
-  <section class="hero"><span class="kicker">Plateforme de récompenses</span>
-    <h1>Gagnez des <span class="green">euros</span> en réalisant des missions simples</h1>
-    <p>Vidéos publicitaires, sondages, jeux et offres partenaires : chaque mission validée par le partenaire vous rapporte une récompense réelle, créditée sur votre portefeuille Takecash.</p>
-    <div class="rowflex center" style="justify-content:center"><a class="btn" href="#/inscription">Commencer gratuitement</a><a class="btn ghost" href="#/missions">Voir les missions</a></div>
-    <p class="small muted" style="margin-top:14px">Inscription gratuite · Aucune mise, aucun dépôt requis · Réservé aux 18 ans et plus</p></section>
-  <h2>💸 Les façons de gagner</h2><div class="grid g3">${ways}</div>
-  <h2>🔁 Comment ça marche ?</h2>
-  <div class="grid g4">
-    <div class="card"><h3>1. Vous réalisez une mission</h3><p class="muted">Vidéo, sondage, jeu, visite ou inscription partenaire.</p></div>
-    <div class="card"><h3>2. Le partenaire valide</h3><p class="muted">La validation vient du fournisseur (postback signé), jamais sur simple déclaration.</p></div>
-    <div class="card"><h3>3. Takecash crédite</h3><p class="muted">La récompense promise est créditée sur votre portefeuille, selon les conditions annoncées.</p></div>
-    <div class="card"><h3>4. Vous retirez vos gains</h3><p class="muted">Dès le seuil atteint, demandez un paiement par PayPal ou virement.</p></div>
+  <section class="hero">
+    <h1>Gagnez des <span class="green">euros</span> avec des missions simples</h1>
+    <p>Vidéos, sondages, jeux : vous faites une mission, elle est validée, vous êtes payé sur votre portefeuille.</p>
+    <div class="rowflex" style="justify-content:center">
+      ${ME ? `<a class="btn" href="#/dashboard">Mon tableau de bord</a>` : `<a class="btn" href="#/inscription">Inscription gratuite</a><a class="btn ghost" href="#/connexion">Connexion</a>`}
+      <a class="btn ghost" href="#/missions">Voir les missions</a>
+    </div>
+    <p class="small muted" style="margin-top:14px">Gratuit · Réservé aux 18 ans et plus · Aucun dépôt</p>
+  </section>
+  <div class="grid g3" style="max-width:760px;margin:10px auto 0">
+    <div class="card center"><h3>1. Inscrivez-vous</h3><p class="muted">30 secondes, promis.</p></div>
+    <div class="card center"><h3>2. Faites une mission</h3><p class="muted">Quelques minutes.</p></div>
+    <div class="card center"><h3>3. Retirez vos gains</h3><p class="muted">Dès 5,00 €.</p></div>
   </div>
-  <h2>🏆 Classement de la semaine</h2>
-  ${podium.length?`<div class="podium">${podOrder.map(p=>`<div class="pod ${p.rank===1?'first':''}"><div class="place">${medal(p)}</div><strong>${esc(p.name)}</strong><br><span class="pts">${p.points} pts</span><br><span class="muted small">${eur(p.earned_cents)} gagnés</span></div>`).join('')}</div>`:`<p class="muted center">Aucune mission validée cette semaine pour le moment — le classement se remplira dès les premières validations partenaires.</p>`}
-  <p class="center"><a class="btn ghost" href="#/classement">Voir le classement complet et les bonus</a></p>
-  <h2>❓ Questions fréquentes</h2>
-  ${[['Comment suis-je payé ?','Chaque mission est validée par le partenaire publicitaire. Takecash crédite alors la récompense promise sur votre portefeuille. Vous pouvez retirer dès le seuil minimum affiché (modifiable en administration).'],
-    ['Dois-je payer pour participer au classement ?','Non. Aucune mise ni aucun paiement n\u2019est nécessaire. Les points viennent uniquement des missions validées, et les bonus sont financés par les revenus publicitaires.'],
-    ['Pourquoi ma récompense est-elle « en attente » ?','Le partenaire peut mettre quelques heures à valider. Votre solde en attente devient disponible dès la validation reçue et vérifiée.'],
-    ['Quels fournisseurs sont intégrés ?','Uniquement des partenaires autorisant explicitement les récompenses en argent réel, intégrés par l’administrateur avec validation par postback signé. Aucune mission n’apparaît tant qu’un vrai partenaire n’est pas connecté.'],
-    ['Puis-je créer plusieurs comptes ?','Non. Un seul compte par personne : les comptes multiples détectés sont signalés et peuvent être suspendus.']]
-    .map(f=>`<details class="faq"><summary>${f[0]}</summary><p class="muted">${f[1]}</p></details>`).join('')}
-  <div class="card center" style="margin-top:30px"><h3>Prêt à gagner vos premiers euros ?</h3><a class="btn" href="#/inscription">Créer un compte gratuit</a></div>`;
+  ${missions.length ? `<h2 class="center">Missions du moment</h2><div class="grid g3">${missions.map(m=>`<div class="card mission-card"><div><span class="badge">Partenaire · ${esc(m.provider_name)}</span></div><h3>${esc(m.title)}</h3><div class="rowflex" style="justify-content:space-between;margin-top:auto"><span class="reward">${eur(m.reward_cents)}</span><a class="btn sm" href="#/missions">Voir</a></div></div>`).join('')}</div>` : ''}`;
 }
 async function vMissions(){
   const pub = await getPublic();
