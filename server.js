@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS providers(
  requires_cash_rewards INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS categories(
  id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
- icon TEXT DEFAULT '🎯', enabled INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0);
+ icon TEXT DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS missions(
  id INTEGER PRIMARY KEY AUTOINCREMENT, provider_id INTEGER NOT NULL, category_id INTEGER NOT NULL,
  title TEXT NOT NULL, description TEXT DEFAULT '', reward_cents INTEGER NOT NULL, points INTEGER NOT NULL,
@@ -197,7 +197,7 @@ function validateConversion(conv, revenueCents) {
   db.prepare('UPDATE users SET pending_cents=MAX(pending_cents-?,0), total_earned_cents=total_earned_cents+? WHERE id=?')
     .run(conv.reward_cents, conv.reward_cents, conv.user_id);
   ledger(conv.user_id, 'mission', conv.reward_cents, 'Récompense mission validée', 'conv:' + conv.id);
-  notify(conv.user_id, 'Récompense créditée 🎉', `Vous avez gagné ${eur(conv.reward_cents)} pour votre mission validée.`);
+  notify(conv.user_id, 'Récompense créditée', `Vous avez gagné ${eur(conv.reward_cents)} pour votre mission validée.`);
   return { ok: true };
 }
 
@@ -212,8 +212,8 @@ function seed() {
   for (const [k, v] of Object.entries(defaults)) if (getSetting(k, null) === null) setSetting(k, v);
   if (db.prepare('SELECT COUNT(*) c FROM categories').get().c === 0) {
     const cats = [
-      ['videos', 'Vidéos publicitaires', '🎬'], ['sondages', 'Sondages rémunérés', '📋'],
-      ['jeux', 'Jeux & applications', '🎮'], ['visites', 'Visites de sites', '🌐'], ['offres', 'Offres partenaires', '🤝']];
+      ['videos', 'Vidéos publicitaires', ''], ['sondages', 'Sondages rémunérés', ''],
+      ['jeux', 'Jeux & applications', ''], ['visites', 'Visites de sites', ''], ['offres', 'Offres partenaires', '']];
     cats.forEach((c, i) => db.prepare('INSERT INTO categories(slug,name,icon,sort) VALUES(?,?,?,?)').run(c[0], c[1], c[2], i));
   }
   const hasAdmin = db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin'").get().c > 0;
@@ -300,13 +300,13 @@ async function api(req, res, url) {
     const id = db.prepare('INSERT INTO users(email,password_hash,name,dob,role,verify_token,signup_ip,device_id,flagged,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
       .run(email.toLowerCase(), hashPw(password), (name || 'Utilisateur').slice(0, 60), dob, role, token, ip, device_id || '', flagged, now()).lastInsertRowid;
     makeSession(res, id);
-    notify(id, 'Bienvenue sur Takecash 🎉', 'Vérifiez votre email pour activer les récompenses.');
+    notify(id, 'Bienvenue sur Takecash', 'Vérifiez votre email pour activer les récompenses.');
     let mailSent = false;
     try { mailSent = await sendMail(email.toLowerCase(), 'Vérifiez votre email Takecash',
       'Bonjour,\r\n\r\nConfirmez votre adresse email pour activer les récompenses Takecash :\r\n' + APP_BASE + '/#/verify/' + token + '\r\n\r\nSi vous n\u2019êtes pas à l\u2019origine de cette inscription, ignorez cet email.'); }
     catch (e) { console.error('[Takecash] Échec envoi email de vérification:', e.message); }
     return sendJson(res, 201, { ok: true, mail_sent: mailSent, flagged: !!flagged, is_first_admin: isFirst, user: pubUser(db.prepare('SELECT * FROM users WHERE id=?').get(id)),
-      message: isFirst ? 'Compte administrateur créé ✔ Vous êtes connecté.' : mailSent ? 'Compte créé ✔ Un email de vérification vient de vous être envoyé.' : 'Compte créé ✔ Vous êtes connecté, bienvenue !' });
+      message: isFirst ? 'Compte administrateur créé Vous êtes connecté.' : mailSent ? 'Compte créé Un email de vérification vient de vous être envoyé.' : 'Compte créé Vous êtes connecté, bienvenue !' });
   }
   if (P === '/api/auth/verify' && M === 'POST') {
     const u = db.prepare('SELECT * FROM users WHERE verify_token=?').get(body.token || '');
@@ -405,8 +405,8 @@ async function api(req, res, url) {
     db.prepare('INSERT INTO palier_claims(user_id,points,amount_cents,created_at) VALUES(?,?,?,?)').run(user.id, info.points, info.palier_reward_cents, now());
     ledger(user.id, 'palier', info.palier_reward_cents, `Palier ${info.palier_points.toLocaleString('fr-FR')} points atteint`, 'palier');
     db.prepare('UPDATE users SET bonus_total_cents=bonus_total_cents+? WHERE id=?').run(info.palier_reward_cents, user.id);
-    notify(user.id, 'Palier atteint 🏆', `Vous avez atteint ${info.palier_points.toLocaleString('fr-FR')} points : +${eur(info.palier_reward_cents)} crédités !`);
-    return sendJson(res, 200, { ok: true, message: `Palier atteint 🏆 +${eur(info.palier_reward_cents)} crédités sur votre portefeuille.` });
+    notify(user.id, 'Palier atteint', `Vous avez atteint ${info.palier_points.toLocaleString('fr-FR')} points : +${eur(info.palier_reward_cents)} crédités !`);
+    return sendJson(res, 200, { ok: true, message: `Palier atteint : +${eur(info.palier_reward_cents)} crédités sur votre portefeuille.` });
   }
   if (P === '/api/wallet' && M === 'GET') {
     const u = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
@@ -482,7 +482,7 @@ async function api(req, res, url) {
     }
     if (P === '/api/admin/categories' && M === 'GET') return sendJson(res, 200, { items: db.prepare('SELECT * FROM categories ORDER BY sort').all() });
     if (P === '/api/admin/categories' && M === 'POST') {
-      const id = db.prepare('INSERT INTO categories(slug,name,icon,enabled,sort) VALUES(?,?,?,?,?)').run(body.slug || uid(4), body.name, body.icon || '🎯', body.enabled === false ? 0 : 1, +body.sort || 99).lastInsertRowid;
+      const id = db.prepare('INSERT INTO categories(slug,name,icon,enabled,sort) VALUES(?,?,?,?,?)').run(body.slug || uid(4), body.name, body.icon || '', body.enabled === false ? 0 : 1, +body.sort || 99).lastInsertRowid;
       audit(user.id, 'category_create', body.name); return sendJson(res, 201, { ok: true, id });
     }
     if (P.startsWith('/api/admin/categories/') && M === 'POST') { const id = +P.split('/')[4]; db.prepare('UPDATE categories SET enabled=? WHERE id=?').run(body.enabled ? 1 : 0, id); audit(user.id, 'category_toggle', '' + id); return sendJson(res, 200, { ok: true }); }
@@ -515,7 +515,7 @@ async function api(req, res, url) {
     if (P.startsWith('/api/admin/withdrawals/') && M === 'POST') {
       const id = +P.split('/')[4]; const w = db.prepare('SELECT * FROM withdrawals WHERE id=?').get(id);
       if (!w || w.status !== 'pending') return sendJson(res, 400, { error: 'Demande déjà traitée.' });
-      if (body.action === 'pay') { db.prepare("UPDATE withdrawals SET status='paid', processed_at=?, admin_note=? WHERE id=?").run(now(), body.note || 'Payé par l\u2019administrateur via son moyen de paiement', id); ledger(w.user_id, 'withdrawal_paid', 0, 'Retrait payé', 'w:' + id); notify(w.user_id, 'Retrait payé 💸', `${eur(w.amount_cents)} traités.`); }
+      if (body.action === 'pay') { db.prepare("UPDATE withdrawals SET status='paid', processed_at=?, admin_note=? WHERE id=?").run(now(), body.note || 'Payé par l\u2019administrateur via son moyen de paiement', id); ledger(w.user_id, 'withdrawal_paid', 0, 'Retrait payé', 'w:' + id); notify(w.user_id, 'Retrait payé', `${eur(w.amount_cents)} traités.`); }
       else if (body.action === 'reject') { db.prepare("UPDATE withdrawals SET status='rejected', processed_at=?, admin_note=? WHERE id=?").run(now(), body.note || '', id); ledger(w.user_id, 'withdrawal_refund', w.amount_cents, 'Retrait refusé — remboursement du solde', 'w:' + id); notify(w.user_id, 'Retrait refusé', 'Le montant a été recrédité sur votre solde.'); }
       else if (body.action === 'approve') db.prepare("UPDATE withdrawals SET status='approved', admin_note=? WHERE id=?").run(body.note || '', id);
       else return sendJson(res, 400, { error: 'Action inconnue.' });
@@ -539,7 +539,7 @@ async function api(req, res, url) {
         setSetting('treasury_cents', +getSetting('treasury_cents', 0) - amount);
         db.prepare('UPDATE users SET bonus_total_cents=bonus_total_cents+? WHERE id=?').run(amount, row.user_id);
         ledger(row.user_id, 'bonus', amount, `Bonus classement ${type === 'weekly' ? 'hebdomadaire' : 'mensuel'} — rang ${row.rank}`, 'bonus');
-        notify(row.user_id, 'Bonus de classement 🏆', `Rang ${row.rank} : +${eur(amount)} !`);
+        notify(row.user_id, 'Bonus de classement', `Rang ${row.rank} : +${eur(amount)} !`);
         paid++;
       }
       audit(user.id, 'bonuses_distributed', type + ' x' + paid);
