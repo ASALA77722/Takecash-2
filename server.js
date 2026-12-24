@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS providers(
  id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
  kind TEXT NOT NULL DEFAULT 'other', description TEXT DEFAULT '',
  enabled INTEGER NOT NULL DEFAULT 0,
- postback_secret TEXT NOT NULL DEFAULT '', payout_cents INTEGER NOT NULL DEFAULT 0,
+ postback_secret TEXT NOT NULL DEFAULT '', payout_cents INTEGER NOT NULL DEFAULT 0, validation_mode TEXT NOT NULL DEFAULT 'postback',
  requires_cash_rewards INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS categories(
  id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
@@ -71,6 +71,10 @@ CREATE TABLE IF NOT EXISTS support_messages(
 CREATE TABLE IF NOT EXISTS audit_logs(
  id INTEGER PRIMARY KEY AUTOINCREMENT, admin_id INTEGER, action TEXT NOT NULL, detail TEXT DEFAULT '',
  created_at INTEGER NOT NULL);`);
+
+// Migration douce (bases existantes) : ajout de validation_mode si absent.
+if (!db.prepare("PRAGMA table_info(providers)").all().some(c => c.name === 'validation_mode'))
+  db.exec("ALTER TABLE providers ADD COLUMN validation_mode TEXT NOT NULL DEFAULT 'postback'");
 
 /* ---------------- Helpers ---------------- */
 const now = () => Date.now();
@@ -201,7 +205,7 @@ function validateConversion(conv, revenueCents) {
      dans l'environnement et qu'aucun administrateur n'existe encore. */
 function seed() {
   const defaults = { withdraw_min_cents: 500, withdraw_methods: 'PayPal,Virement bancaire', treasury_cents: 0, revenue_total_cents: 0,
-    bonus_weekly_1: 0, bonus_weekly_2: 0, bonus_weekly_3: 0, bonus_monthly_1: 0, bonus_monthly_2: 0, bonus_monthly_3: 0 };
+    bonus_weekly_1: 0, bonus_weekly_2: 0, bonus_weekly_3: 0, bonus_monthly_1: 0, bonus_monthly_2: 0, bonus_monthly_3: 0, require_verified: 0 };
   for (const [k, v] of Object.entries(defaults)) if (getSetting(k, null) === null) setSetting(k, v);
   if (db.prepare('SELECT COUNT(*) c FROM categories').get().c === 0) {
     const cats = [
@@ -214,9 +218,8 @@ function seed() {
     db.prepare('INSERT INTO users(email,password_hash,name,dob,role,email_verified,created_at) VALUES(?,?,?,?,?,1,?)')
       .run(process.env.ADMIN_EMAIL.toLowerCase(), hashPw(process.env.ADMIN_PASSWORD), process.env.ADMIN_NAME || 'Administrateur Takecash', process.env.ADMIN_DOB || '', 'admin', now());
     console.log('[Takecash] Administrateur créé depuis ADMIN_EMAIL / ADMIN_PASSWORD.');
-  } else if (!hasAdmin) {
-    console.log('[Takecash] Aucun administrateur : définissez ADMIN_EMAIL et ADMIN_PASSWORD dans l\u2019environnement puis redémarrez pour créer le premier compte admin.');
   }
+  // Sinon : le premier compte inscrit deviendra automatiquement administrateur (voir /register).
 }
 seed();
 
@@ -231,6 +234,11 @@ function cookieUser(req) {
   if (!s || s.expires < now()) return null;
   return db.prepare('SELECT * FROM users WHERE id=?').get(s.user_id) || null;
 }
+function makeSession(res, userId) {
+  const tok = uid(32);
+  db.prepare('INSERT INTO sessions(token_hash,user_id,expires) VALUES(?,?,?)').run(sha(tok), userId, now() + 7 * 86400e3);
+  res.setHeader('Set-Cookie', `tc_session=${tok}; HttpOnly; Path=/; Max-Age=${7 * 86400}; SameSite=Lax`);
+}
 const pubUser = (u) => u && ({ id: u.id, email: u.email, name: u.name, dob: u.dob, age: ageOf(u.dob), role: u.role, status: u.status, email_verified: !!u.email_verified,
   balance_cents: u.balance_cents, pending_cents: u.pending_cents, total_earned_cents: u.total_earned_cents, bonus_total_cents: u.bonus_total_cents, flagged: u.flagged });
 function periodStart(type) { const d = new Date(); if (type === 'monthly') return new Date(d.getFullYear(), d.getMonth(), 1).getTime(); return new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7)).getTime(); }
@@ -242,7 +250,7 @@ function leaderboard(type) {
 }
 function publicSettings() {
   return { withdraw_min_cents: +getSetting('withdraw_min_cents', 500), withdraw_methods: getSetting('withdraw_methods', 'PayPal,Virement bancaire').split(',').map(s => s.trim()).filter(Boolean),
-    bonus_weekly: [1, 2, 3].map(i => +getSetting('bonus_weekly_' + i, 0)), bonus_monthly: [1, 2, 3].map(i => +getSetting('bonus_monthly_' + i, 0)) };
+    bonus_weekly: [1, 2, 3].map(i => +getSetting('bonus_weekly_' + i, 0)), bonus_monthly: [1, 2, 3].map(i => +getSetting('bonus_monthly_' + i, 0)), require_verified: getSetting('require_verified', '0') === '1' };
 }
 
 /* ---------------- API ---------------- */
@@ -276,16 +284,18 @@ async function api(req, res, url) {
     const sameDevice = device_id ? db.prepare('SELECT COUNT(*) c FROM users WHERE device_id=?').get(device_id).c : 0;
     const flagged = (sameIp >= 3 || sameDevice >= 2) ? 1 : 0;
     const token = uid(20);
-    const id = db.prepare('INSERT INTO users(email,password_hash,name,dob,verify_token,signup_ip,device_id,flagged,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
-      .run(email.toLowerCase(), hashPw(password), (name || 'Utilisateur').slice(0, 60), dob, token, ip, device_id || '', flagged, now()).lastInsertRowid;
+    const isFirst = db.prepare('SELECT COUNT(*) c FROM users').get().c === 0;
+    const role = isFirst ? 'admin' : 'user';
+    const id = db.prepare('INSERT INTO users(email,password_hash,name,dob,role,verify_token,signup_ip,device_id,flagged,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
+      .run(email.toLowerCase(), hashPw(password), (name || 'Utilisateur').slice(0, 60), dob, role, token, ip, device_id || '', flagged, now()).lastInsertRowid;
+    makeSession(res, id);
     notify(id, 'Bienvenue sur Takecash 🎉', 'Vérifiez votre email pour activer les récompenses.');
     let mailSent = false;
     try { mailSent = await sendMail(email.toLowerCase(), 'Vérifiez votre email Takecash',
       'Bonjour,\r\n\r\nConfirmez votre adresse email pour activer les récompenses Takecash :\r\n' + APP_BASE + '/#/verify/' + token + '\r\n\r\nSi vous n\u2019êtes pas à l\u2019origine de cette inscription, ignorez cet email.'); }
     catch (e) { console.error('[Takecash] Échec envoi email de vérification:', e.message); }
-    return sendJson(res, 201, { ok: true, mail_sent: mailSent, flagged: !!flagged,
-      message: mailSent ? 'Compte créé. Un email de vérification vient de vous être envoyé à ' + email.toLowerCase() + ' : cliquez sur le lien pour activer vos récompenses.'
-        : 'Compte créé. L’envoi de l’email de vérification n’a pas pu être effectué (messagerie non configurée par l’exploitant) : demandez à l’assistance ou à un administrateur de vérifier manuellement votre compte.' });
+    return sendJson(res, 201, { ok: true, mail_sent: mailSent, flagged: !!flagged, is_first_admin: isFirst, user: pubUser(db.prepare('SELECT * FROM users WHERE id=?').get(id)),
+      message: isFirst ? 'Compte administrateur créé ✔ Vous êtes connecté.' : mailSent ? 'Compte créé ✔ Un email de vérification vient de vous être envoyé.' : 'Compte créé ✔ Vous êtes connecté, bienvenue !' });
   }
   if (P === '/api/auth/verify' && M === 'POST') {
     const u = db.prepare('SELECT * FROM users WHERE verify_token=?').get(body.token || '');
@@ -353,24 +363,32 @@ async function api(req, res, url) {
   if (P === '/api/notifications/read' && M === 'POST') { db.prepare('UPDATE notifications SET is_read=1 WHERE user_id=?').run(user.id); return sendJson(res, 200, { ok: true }); }
 
   if (P === '/api/missions/start' && M === 'POST') {
-    if (!user.email_verified) return sendJson(res, 403, { error: 'Vérifiez votre email avant de démarrer une mission.' });
-    const m = db.prepare(`SELECT m.*, p.enabled p_enabled, p.slug p_slug FROM missions m JOIN providers p ON p.id=m.provider_id WHERE m.id=? AND m.enabled=1`).get(body.mission_id);
+    if (getSetting('require_verified', '0') === '1' && !user.email_verified) return sendJson(res, 403, { error: 'Vérifiez votre email avant de démarrer une mission.' });
+    const m = db.prepare(`SELECT m.*, p.enabled p_enabled, p.slug p_slug, p.validation_mode FROM missions m JOIN providers p ON p.id=m.provider_id WHERE m.id=? AND m.enabled=1`).get(body.mission_id);
     if (!m || !m.p_enabled) return sendJson(res, 404, { error: 'Mission indisponible.' });
     const ext = m.p_slug + '-' + uid(12);
     const id = db.prepare('INSERT INTO conversions(user_id,mission_id,provider_id,external_id,status,reward_cents,points,created_at) VALUES(?,?,?,?,?,?,?,?)')
       .run(user.id, m.id, m.provider_id, ext, 'pending', m.reward_cents, m.points, now()).lastInsertRowid;
     db.prepare('UPDATE users SET pending_cents=pending_cents+? WHERE id=?').run(m.reward_cents, user.id);
     notify(user.id, 'Mission démarrée', `« ${m.title} » — ${eur(m.reward_cents)} promis si le partenaire valide.`);
-    return sendJson(res, 201, { ok: true, conversion_id: id, external_id: ext, url: m.external_url || null, message: 'Mission démarrée chez le partenaire. Votre récompense sera créditée automatiquement dès réception de la validation du partenaire.' });
+    return sendJson(res, 201, { ok: true, conversion_id: id, external_id: ext, url: m.external_url || null, message: m.validation_mode === 'manuel' ? 'Mission démarrée. Faites l\u2019action chez le partenaire, puis cliquez « J\u2019ai terminé » : un administrateur validera votre récompense.' : 'Mission démarrée chez le partenaire. Votre récompense sera créditée automatiquement dès réception de la validation du partenaire.' });
   }
-  if (P === '/api/postback' && M === 'POST') { /* géré avant auth ci-dessous (non atteint ici) */ }
+  if (P.startsWith('/api/conversions/') && P.endsWith('/complete') && M === 'POST') {
+    const id = +P.split('/')[3];
+    const c = db.prepare('SELECT c.*, p.validation_mode FROM conversions c JOIN providers p ON p.id=c.provider_id WHERE c.id=? AND c.user_id=?').get(id, user.id);
+    if (!c || c.status !== 'pending') return sendJson(res, 404, { error: 'Conversion introuvable ou déjà traitée.' });
+    if (c.validation_mode !== 'manuel') return sendJson(res, 400, { error: 'Pour ce fournisseur, la validation se fait automatiquement par le partenaire.' });
+    db.prepare("UPDATE conversions SET note=? WHERE id=?").run('Utilisateur : mission terminée, en vérification', id);
+    notify(user.id, 'Mission marquée comme terminée', 'Un administrateur va vérifier et valider votre récompense.');
+    return sendJson(res, 200, { ok: true, message: 'Merci ! Votre mission est en vérification par un administrateur.' });
+  }
 
   if (P === '/api/wallet' && M === 'GET') {
     const u = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
     return sendJson(res, 200, { user: pubUser(u), settings: publicSettings(),
       transactions: db.prepare('SELECT * FROM transactions WHERE user_id=? ORDER BY id DESC LIMIT 100').all(user.id),
       withdrawals: db.prepare('SELECT * FROM withdrawals WHERE user_id=? ORDER BY id DESC LIMIT 50').all(user.id),
-      conversions: db.prepare(`SELECT c.*, m.title FROM conversions c JOIN missions m ON m.id=c.mission_id WHERE c.user_id=? ORDER BY c.id DESC LIMIT 50`).all(user.id) });
+      conversions: db.prepare(`SELECT c.*, m.title, p.validation_mode FROM conversions c JOIN missions m ON m.id=c.mission_id JOIN providers p ON p.id=c.provider_id WHERE c.user_id=? ORDER BY c.id DESC LIMIT 50`).all(user.id) });
   }
   if (P === '/api/withdrawals' && M === 'POST') {
     const amount = Math.round(+body.amount_cents || 0);
@@ -403,7 +421,7 @@ async function api(req, res, url) {
       return sendJson(res, 200, { treasury_cents: treasury, revenue_cents: revenue, rewards_cents: rewards, bonuses_cents: bonuses, paid_out_cents: paidOut,
         margin_cents: revenue - rewards - bonuses, owed_cents: owed, users: q('SELECT COUNT(*) v FROM users'),
         pending_conversions: q("SELECT COUNT(*) v FROM conversions WHERE status='pending'"),
-        pending_withdrawals: q("SELECT COUNT(*) v FROM withdrawals WHERE status='pending'"),
+        pending_withdrawals: q("SELECT COUNT(*) v FROM withdrawals WHERE status='pending'"), providers_count: q('SELECT COUNT(*) v FROM providers'), missions_count: q('SELECT COUNT(*) v FROM missions'),
         flagged_users: q('SELECT COUNT(*) v FROM users WHERE flagged=1'),
         anomalies: db.prepare('SELECT id,email,name,signup_ip,device_id,flagged,created_at FROM users WHERE flagged=1 ORDER BY id DESC LIMIT 20').all() });
     }
@@ -414,13 +432,19 @@ async function api(req, res, url) {
       if (body.role) db.prepare('UPDATE users SET role=? WHERE id=?').run(body.role, id);
       if (body.flagged !== undefined) db.prepare('UPDATE users SET flagged=? WHERE id=?').run(body.flagged ? 1 : 0, id);
       if (body.verify_email) { db.prepare("UPDATE users SET email_verified=1, verify_token='' WHERE id=?").run(id); notify(id, 'Email vérifié', 'Votre compte a été vérifié manuellement par un administrateur.'); }
+      if (body.reset_password) {
+        if (!body.reset_password || body.reset_password.length < 8) return sendJson(res, 400, { error: 'Mot de passe : 8 caractères minimum.' });
+        db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashPw(body.reset_password), id);
+        db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+        notify(id, 'Mot de passe réinitialisé', 'Un administrateur a défini un nouveau mot de passe pour votre compte.');
+      }
       return sendJson(res, 200, { ok: true });
     }
     if (P === '/api/admin/providers' && M === 'GET') return sendJson(res, 200, { items: db.prepare('SELECT * FROM providers ORDER BY id').all() });
     if (P === '/api/admin/providers' && M === 'POST' && body.slug) {
       if (!body.requires_cash_rewards) return sendJson(res, 400, { error: 'Fournisseur refusé : Takecash n\u2019intègre que des partenaires autorisant explicitement les récompenses en argent réel.' });
-      const id = db.prepare('INSERT INTO providers(slug,name,kind,description,enabled,postback_secret,payout_cents,created_at) VALUES(?,?,?,?,?,?,?,?)')
-        .run(body.slug, body.name || body.slug, body.kind || 'other', body.description || '', body.enabled ? 1 : 0, body.postback_secret || uid(16), +body.payout_cents || 0, now()).lastInsertRowid;
+      const id = db.prepare('INSERT INTO providers(slug,name,kind,description,enabled,postback_secret,payout_cents,validation_mode,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(body.slug, body.name || body.slug, body.kind || 'other', body.description || '', body.enabled ? 1 : 0, body.postback_secret || uid(16), +body.payout_cents || 0, body.validation_mode === 'manuel' ? 'manuel' : 'postback', now()).lastInsertRowid;
       audit(user.id, 'provider_create', body.slug);
       return sendJson(res, 201, { ok: true, id, note: 'Module fournisseur créé (désactivé par défaut si demandé). Postback : POST /api/postback/:slug avec signature HMAC.' });
     }
@@ -471,7 +495,7 @@ async function api(req, res, url) {
       else return sendJson(res, 400, { error: 'Action inconnue.' });
       audit(user.id, 'withdrawal_' + body.action, 'w ' + id); return sendJson(res, 200, { ok: true });
     }
-    if (P === '/api/admin/settings' && M === 'GET') return sendJson(res, 200, { settings: publicSettings(), treasury_cents: +getSetting('treasury_cents', 0), raw: Object.fromEntries(db.prepare('SELECT key,value FROM settings').all().map(r => [r.key, r.value])) });
+    if (P === '/api/admin/settings' && M === 'GET') return sendJson(res, 200, { settings: publicSettings(), treasury_cents: +getSetting('treasury_cents', 0), mail_configured: !!(process.env.SMTP_HOST || process.env.MAIL_WEBHOOK_URL), raw: Object.fromEntries(db.prepare('SELECT key,value FROM settings').all().map(r => [r.key, r.value])) });
     if (P === '/api/admin/settings' && M === 'POST') {
       for (const [k, v] of Object.entries(body)) if (v !== undefined) setSetting(k, v);
       audit(user.id, 'settings_update', JSON.stringify(Object.keys(body))); return sendJson(res, 200, { ok: true });
@@ -535,4 +559,4 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': MIME['.html'] }); res.end(fs.readFileSync(path.join(PUBLIC_DIR, 'index.html')));
   } catch (e) { console.error(e); sendJson(res, 500, { error: 'Erreur interne.' }); }
 });
-server.listen(PORT, HOST, () => console.log(`[Takecash] http://${HOST}:${PORT} — aucun compte par défaut : premier admin via ADMIN_EMAIL/ADMIN_PASSWORD, emails via SMTP_* ou MAIL_WEBHOOK_URL.`));
+server.listen(PORT, HOST, () => console.log(`[Takecash] http://${HOST}:${PORT} — le premier compte créé devient administrateur.`));

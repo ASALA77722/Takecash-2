@@ -3,7 +3,7 @@ const $ = (s, r=document) => r.querySelector(s);
 const eur = c => ((c||0)/100).toFixed(2).replace('.',',') + ' €';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const dateFR = t => t ? new Date(+t).toLocaleDateString('fr-FR', {day:'2-digit',month:'short',year:'numeric'}) : '—';
-let ME = null, PUB = null;
+let ME = null, PUB = null, SETTINGS = {};
 async function api(path, opts={}) {
   const r = await fetch(path, { headers: {'Content-Type':'application/json', ...(opts.method==='POST'?{'X-Takecash':'1'}:{})}, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
   const d = await r.json().catch(()=>({}));
@@ -11,7 +11,7 @@ async function api(path, opts={}) {
   return d;
 }
 function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'), 3600); }
-async function refreshMe(){ try { const d = await api('/api/me'); ME = d.user; PUB = PUB || null; renderNav(); } catch { ME=null; renderNav(); } }
+async function refreshMe(){ try { const d = await api('/api/me'); ME = d.user; SETTINGS = d.settings || {}; renderNav(); } catch { ME=null; renderNav(); } }
 function renderNav(){
   $('#nav-auth').innerHTML = ME
     ? `<a href="#/dashboard">💰 ${eur(ME.balance_cents)}</a><a href="#/portefeuille">Portefeuille</a>${ME.role==='admin'?'<a href="#/admin">Admin</a>':''}<a href="#/profil">${esc(ME.name)}</a>`
@@ -20,7 +20,7 @@ function renderNav(){
 async function getPublic(){ if (!PUB) PUB = await api('/api/public'); return PUB; }
 function needAuth(){ if (!ME) { location.hash = '#/connexion'; return true; } return false; }
 function verifyBanner(){
-  if (!ME || ME.email_verified) return '';
+  if (!ME || ME.email_verified || !SETTINGS.require_verified) return '';
   return `<div class="alert warn">📧 <strong>Email non vérifié</strong> : cliquez sur le lien reçu par email pour activer les récompenses définitivement. Pas d'email ? Vérifiez vos courriers indésirables, ou demandez à l'assistance (un administrateur peut aussi vérifier votre compte manuellement).</div>`;
 }
 
@@ -62,7 +62,7 @@ async function vMissions(){
   const pub = await getPublic();
   let pending = [];
   if (ME) { try { pending = (await api('/api/wallet')).conversions.filter(c=>c.status==='pending'); } catch{} }
-  const pendingHtml = pending.length ? `<div class="alert">⏳ <strong>${pending.length} mission(s) en attente de validation partenaire :</strong><ul>${pending.map(c=>`<li>« ${esc(c.title)} » — ${eur(c.reward_cents)} promis, en attente de la validation du partenaire</li>`).join('')}</ul></div>` : '';
+  const pendingHtml = pending.length ? `<div class="alert">⏳ <strong>${pending.length} mission(s) en attente de validation partenaire :</strong><ul>${pending.map(c=>`<li>« ${esc(c.title)} » — ${eur(c.reward_cents)} promis, en attente de validation ${c.validation_mode==='manuel'?`<button class="btn sm ghost" data-done="${c.id}">J'ai terminé cette mission</button>`:''}</li>`).join('')}</ul></div>` : '';
   $('#app').innerHTML = `<h1>🎯 Missions</h1><p class="muted">La récompense affichée est due dès validation du partenaire. Le crédit est automatique dès réception de la confirmation signée du partenaire — jamais sur simple déclaration.</p>
   ${ME?verifyBanner():`<div class="alert">Connectez-vous pour démarrer une mission et recevoir vos récompenses. <a href="#/connexion">Se connecter</a></div>`}
   ${pendingHtml}
@@ -73,6 +73,9 @@ async function vMissions(){
       <p class="small muted">⏱ ${esc(m.duration||'—')} · ⭐ ${m.points} pts<br>📌 ${esc(m.conditions||'Conditions standards du partenaire')}</p>
       <div class="rowflex" style="justify-content:space-between;margin-top:auto"><span class="reward">${eur(m.reward_cents)}</span>
       <button class="btn sm" data-start="${m.id}">Démarrer</button></div></article>`).join('') || '<p class="muted">Aucune mission active dans cette catégorie pour le moment.</p>'}</div></section>`).join('')}`;
+  document.querySelectorAll('[data-done]').forEach(b=>b.onclick=async()=>{ b.disabled=true; b.textContent='Envoi…';
+    try{ const r=await api(`/api/conversions/${b.dataset.done}/complete`,{method:'POST',body:{}}); toast(r.message); vMissions(); }
+    catch(e){ toast(e.message); b.disabled=false; } });
   document.querySelectorAll('[data-start]').forEach(b=>b.onclick=async()=>{
     if (!ME){ location.hash='#/connexion'; return; }
     b.disabled=true; b.textContent='Démarrage…';
@@ -126,7 +129,7 @@ function vRegister(){
     e.preventDefault(); const f = new FormData(e.target);
     let device = localStorage.getItem('tc_device'); if (!device){ device = Math.random().toString(36).slice(2)+Date.now(); localStorage.setItem('tc_device',device); }
     try{ const r = await api('/api/auth/register',{method:'POST',body:{name:f.get('name'),email:f.get('email'),password:f.get('password'),dob:f.get('dob'),accept_terms:f.get('accept')==='on',device_id:device}});
-      $('#reg-result').innerHTML = `<div class="alert ${r.mail_sent?'':'warn'}">✅ ${esc(r.message)}<br><a href="#/connexion">Se connecter →</a></div>`;
+      await refreshMe(); toast(r.message); location.hash = r.user && r.user.role==='admin' ? '#/admin' : '#/dashboard'; route(); return;
     }catch(err){ $('#reg-result').innerHTML = `<div class="alert err">${esc(err.message)}</div>`; }
   };
 }
@@ -268,7 +271,11 @@ async function vAdmin(){
     try{
       if (tab==='overview'){
         const d = await api('/api/admin/overview');
-        bodyHtml = `<div class="grid g4">
+        const steps = [];
+        if (!d.providers_count) steps.push(`<div class="card stat"><span>Étape 1</span><h3>Ajoutez un fournisseur</h3><p class="muted">Votre propre partenaire (validation manuelle par vous) ou un réseau avec postback automatique.</p><button class="btn sm" data-goto="providers">Ajouter</button></div>`);
+        if (!d.missions_count && d.providers_count) steps.push(`<div class="card stat"><span>Étape 2</span><h3>Créez une mission</h3><p class="muted">Titre, récompense en €, conditions affichées à l'utilisateur.</p><button class="btn sm" data-goto="missions">Créer</button></div>`);
+        if (!d.treasury_cents) steps.push(`<div class="card stat"><span>Étape 3</span><h3>Ajoutez votre trésorerie</h3><p class="muted">Montant réel que vous gardez pour payer les gains (Paramètres). Aucun gain ne sera promis au-delà.</p><button class="btn sm" data-goto="settings">Configurer</button></div>`);
+        bodyHtml = (steps.length?`<div class="grid g3" style="margin-bottom:16px">${steps.join('')}</div>`:'') + `<div class="grid g4">
           <div class="card stat"><span>Trésorerie Takecash</span><b class="green">${eur(d.treasury_cents)}</b></div>
           <div class="card stat"><span>Revenus partenaires encaissés</span><b>${eur(d.revenue_cents)}</b></div>
           <div class="card stat"><span>Récompenses versées</span><b>${eur(d.rewards_cents)}</b></div>
@@ -283,15 +290,16 @@ async function vAdmin(){
         const d = await api('/api/admin/users');
         bodyHtml = `<div class="card" style="overflow-x:auto"><table><tr><th>Email</th><th>Nom</th><th>Rôle</th><th>Statut</th><th>Solde</th><th>IP</th><th>Actions</th></tr>
         ${d.items.map(u=>`<tr><td>${esc(u.email)}${u.flagged?' 🚨':''}</td><td>${esc(u.name)}<br><span class="small muted">${u.dob} · vérifié: ${u.email_verified?'oui':'non'}</span></td><td>${esc(u.role)}</td><td>${esc(u.status)}</td><td>${eur(u.balance_cents)}</td><td class="small">${esc(u.signup_ip)}</td>
-        <td><div class="rowflex"><button class="btn sm ghost" data-u="${u.id}" data-a="toggle">${u.status==='active'?'Suspendre':'Réactiver'}</button><button class="btn sm ghost" data-u="${u.id}" data-a="flag">${u.flagged?'Retirer le drapeau':'Signaler'}</button>${u.email_verified?'':`<button class="btn sm ghost" data-u="${u.id}" data-a="verify">Vérifier l'email (manuel)</button>`}</div></td></tr>`).join('')}</table></div>`;
+        <td><div class="rowflex"><button class="btn sm ghost" data-u="${u.id}" data-a="toggle">${u.status==='active'?'Suspendre':'Réactiver'}</button><button class="btn sm ghost" data-u="${u.id}" data-a="flag">${u.flagged?'Retirer le drapeau':'Signaler'}</button>${u.email_verified?'':`<button class="btn sm ghost" data-u="${u.id}" data-a="verify">Vérifier l'email (manuel)</button>`}<button class="btn sm ghost" data-u="${u.id}" data-a="resetpw">Nouveau mot de passe</button></div></td></tr>`).join('')}</table></div>`;
       } else if (tab==='providers'){
         const [p,c] = await Promise.all([api('/api/admin/providers'), api('/api/admin/categories')]);
         bodyHtml = `<div class="grid g2"><div class="card"><h3>Fournisseurs publicitaires</h3><p class="muted small">Seuls les fournisseurs autorisant explicitement les récompenses en argent réel peuvent être ajoutés. Postback : <code>POST /api/postback/:slug</code> avec signature HMAC-SHA256 (<code>external_id.user_id.status</code>), anti double-crédit intégré.</p>
-        ${p.items.map(x=>`<div class="notif"><div style="flex:1"><strong>${esc(x.name)}</strong> <span class="badge ${x.enabled?'paid':'rejected'}">${x.enabled?'Actif':'Désactivé'}</span><br><span class="small muted">${esc(x.slug)} · revenu partenaire/conversion validée : ${eur(x.payout_cents)}</span></div>
+        ${p.items.map(x=>`<div class="notif"><div style="flex:1"><strong>${esc(x.name)}</strong> <span class="badge ${x.enabled?'paid':'rejected'}">${x.enabled?'Actif':'Désactivé'}</span> <span class="badge gold">${x.validation_mode==='manuel'?'Validation manuelle':'Postback automatique'}</span><br><span class="small muted">${esc(x.slug)} · revenu partenaire/conversion validée : ${eur(x.payout_cents)}</span></div>
         <button class="btn sm ghost" data-p="${x.id}" data-a="toggle">${x.enabled?'Désactiver':'Activer'}</button></div>`).join('')}
         <form id="f-provider" style="margin-top:16px"><h4>Ajouter un fournisseur</h4>
         <label>Slug (unique)<input name="slug" required placeholder="ex-mon-reseau"></label><label>Nom<input name="name" required></label>
         <label>Revenu par conversion validée (€)<input name="payout" type="number" step="0.01" min="0" value="0.50"></label>
+        <label>Comment les missions sont-elles validées ?<select name="validation_mode"><option value="manuel">Manuel — je vérifie moi-même puis je valide dans « Conversions »</option><option value="postback">Automatique — le partenaire confirme par postback signé</option></select></label>
         <label style="font-weight:400"><input type="checkbox" name="cash" checked style="width:auto"> Le fournisseur autorise explicitement les récompenses en argent réel</label>
         <button class="btn sm">Ajouter (désactivé par défaut)</button><div id="p-result"></div></form></div>
         <div class="card"><h3>Colonnes / catégories de missions</h3>
@@ -327,6 +335,8 @@ async function vAdmin(){
         <label>1er<input name="bonus_weekly_1" type="number" step="1" value="${r.bonus_weekly_1||0}"></label><label>2e<input name="bonus_weekly_2" type="number" step="1" value="${r.bonus_weekly_2||0}"></label><label>3e<input name="bonus_weekly_3" type="number" step="1" value="${r.bonus_weekly_3||0}"></label>
         <h4>Bonus mensuel (€)</h4>
         <label>1er<input name="bonus_monthly_1" type="number" step="1" value="${r.bonus_monthly_1||0}"></label><label>2e<input name="bonus_monthly_2" type="number" step="1" value="${r.bonus_monthly_2||0}"></label><label>3e<input name="bonus_monthly_3" type="number" step="1" value="${r.bonus_monthly_3||0}"></label>
+        <label style="font-weight:400"><input type="checkbox" name="require_verified" style="width:auto" ${r.require_verified==='1'?'checked':''}> Exiger un email vérifié avant les missions (nécessite la messagerie)</label>
+        <p class="small muted">Messagerie : ${d.mail_configured?'✅ configurée (les emails de vérification/réinitialisation sont envoyés)':'⚠️ non configurée — emails non envoyés, vérification et réinitialisation manuelles possibles par l\u2019admin'}</p>
         <button class="btn">Enregistrer</button><div id="set-result"></div></form>
         <div class="card"><h3>🏆 Distribuer les bonus</h3><p class="muted">Versement idempotent : un bonus par utilisateur et par période, prélevé sur la trésorerie, en plus des récompenses de missions dues.</p>
         <div class="rowflex"><button class="btn gold" id="btn-bonus-weekly">Bonus hebdomadaires</button><button class="btn gold" id="btn-bonus-monthly">Bonus mensuels</button></div><div id="bonus-result"></div>
@@ -337,7 +347,7 @@ async function vAdmin(){
       }
     }catch(e){ bodyHtml = `<div class="alert err">${esc(e.message)}</div>`; }
     $('#admin-body').innerHTML = bodyHtml;
-    bindAdminActions(draw);
+    bindAdminActions(draw, (t)=>{ tab=t; sessionStorage.setItem('tc_admin_tab',t); document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('active',x.dataset.tab===t)); draw(); });
   };
   $('#app').innerHTML = `<h1>🛡 Administration</h1>
   <div class="admin-grid"><div class="admin-menu">
@@ -346,8 +356,10 @@ async function vAdmin(){
   document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{ tab=b.dataset.tab; sessionStorage.setItem('tc_admin_tab',tab); document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('active',x===b)); draw(); });
   draw();
 }
-function bindAdminActions(redraw){
+function bindAdminActions(redraw, gotoTab){ document.querySelectorAll('[data-goto]').forEach(b=>b.onclick=()=>{ if (gotoTab) gotoTab(b.dataset.goto); });
   document.querySelectorAll('[data-u]').forEach(b=>b.onclick=async()=>{ const id=b.dataset.u;
+    if (b.dataset.a==='resetpw'){ const pw = prompt('Nouveau mot de passe pour cet utilisateur (8 caractères minimum) :'); if (!pw) return;
+      try{ await api('/api/admin/users/'+id,{method:'POST',body:{reset_password:pw}}); toast('Mot de passe défini ✔ Communiquez-le à l\u2019utilisateur.'); }catch(e){toast(e.message)} return; }
     const body = b.dataset.a==='toggle' ? {status: b.textContent.includes('Suspendre')?'banned':'active'} : b.dataset.a==='verify' ? {verify_email:true} : {flagged: b.textContent.includes('Signaler')};
     await api('/api/admin/users/'+id,{method:'POST',body}); toast('Utilisateur mis à jour'); redraw(); });
   document.querySelectorAll('[data-p]').forEach(b=>b.onclick=async()=>{ await api('/api/admin/providers/'+b.dataset.p,{method:'POST',body:{enabled:b.textContent.includes('Désactiver')?false:true}}); redraw(); });
@@ -356,7 +368,7 @@ function bindAdminActions(redraw){
   document.querySelectorAll('[data-cv]').forEach(b=>b.onclick=async()=>{ try{ await api('/api/admin/conversions/'+b.dataset.cv,{method:'POST',body:{action:b.dataset.a}}); toast('Conversion mise à jour'); redraw(); }catch(e){toast(e.message)} });
   document.querySelectorAll('[data-w]').forEach(b=>b.onclick=async()=>{ try{ await api('/api/admin/withdrawals/'+b.dataset.w,{method:'POST',body:{action:b.dataset.a}}); toast('Retrait mis à jour'); redraw(); }catch(e){toast(e.message)} });
   const fp=$('#f-provider'); if (fp) fp.onsubmit=async e=>{ e.preventDefault(); const f=new FormData(e.target);
-    try{ await api('/api/admin/providers',{method:'POST',body:{slug:f.get('slug'),name:f.get('name'),payout_cents:Math.round(+f.get('payout')*100),requires_cash_rewards:f.get('cash')==='on',enabled:false}}); toast('Fournisseur ajouté (désactivé)'); redraw(); }
+    try{ await api('/api/admin/providers',{method:'POST',body:{slug:f.get('slug'),name:f.get('name'),payout_cents:Math.round(+f.get('payout')*100),requires_cash_rewards:f.get('cash')==='on',enabled:f.get('validation_mode')==='manuel',validation_mode:f.get('validation_mode')}}); toast('Fournisseur ajouté ✔'); redraw(); }
     catch(err){ $('#p-result').innerHTML=`<div class="alert err">${esc(err.message)}</div>`; } };
   const fc=$('#f-cat'); if (fc) fc.onsubmit=async e=>{ e.preventDefault(); const f=new FormData(e.target);
     try{ await api('/api/admin/categories',{method:'POST',body:{name:f.get('name'),slug:f.get('slug')}}); PUB=null; redraw(); }catch(err){toast(err.message)} };
@@ -364,7 +376,7 @@ function bindAdminActions(redraw){
     try{ await api('/api/admin/missions',{method:'POST',body:{title:f.get('title'),provider_id:+f.get('provider_id'),category_id:+f.get('category_id'),reward_cents:Math.round(+f.get('reward')*100),conditions:f.get('conditions')}}); PUB=null; redraw(); }catch(err){toast(err.message)} };
   const fs=$('#f-settings'); if (fs) fs.onsubmit=async e=>{ e.preventDefault(); const f=new FormData(e.target); const body={};
     ['treasury_cents','withdraw_min_cents','bonus_weekly_1','bonus_weekly_2','bonus_weekly_3','bonus_monthly_1','bonus_monthly_2','bonus_monthly_3'].forEach(k=>body[k]=Math.round(+f.get(k)||0));
-    body.withdraw_methods=f.get('withdraw_methods');
+    body.withdraw_methods=f.get('withdraw_methods'); body.require_verified=f.get('require_verified')==='on'?'1':'0';
     try{ await api('/api/admin/settings',{method:'POST',body}); $('#set-result').innerHTML='<div class="alert">Paramètres enregistrés ✅</div>'; }catch(err){toast(err.message)} };
   const bw=$('#btn-bonus-weekly'), bm=$('#btn-bonus-monthly');
   const dist=async(type)=>{ try{ const r=await api('/api/admin/distribute-bonuses',{method:'POST',body:{period_type:type}}); $('#bonus-result').innerHTML=`<div class="alert">${esc(r.message)}</div>`; }catch(e){toast(e.message)} };

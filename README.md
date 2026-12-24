@@ -8,7 +8,7 @@ dépendance, base SQLite intégrée.
 **Aucune donnée fictive** : la base démarre vide (aucun utilisateur, fournisseur, mission ni argent
 inventés). Tout ce qui s'affiche provient d'opérations réelles enregistrées dans la base.
 
-## Démarrage
+## Démarrage (2 minutes)
 
 Node ≥ 22 requis (pour `node:sqlite`).
 
@@ -16,36 +16,25 @@ Node ≥ 22 requis (pour `node:sqlite`).
 npm start   # http://localhost:3000
 ```
 
-### Variables d'environnement
+1. Ouvrez le site et **créez le premier compte** : il devient automatiquement administrateur (vous êtes connecté immédiatement, aucun email requis).
+2. Dans l'admin → **Fournisseurs** : ajoutez votre partenaire. Deux modes au choix :
+   - **Manuel** (simple) : vous vérifiez vous-même les missions terminées puis vous validez dans « Conversions ». Idéal pour vos propres partenaires/offres.
+   - **Postback automatique** : le réseau confirme chaque conversion par `POST /api/postback/:slug` signé HMAC-SHA256 (`external_id.user_id.status`).
+3. **Missions** : créez vos missions (titre, récompense, conditions affichées).
+4. **Paramètres** : indiquez votre trésorerie réelle (montant que vous gardez pour payer les gains) et le seuil de retrait.
+
+C'est tout. Les utilisateurs s'inscrivent, font les missions, sont crédités après validation,
+puis demandent un retrait ; vous payez (PayPal/virement) et marquez « payé » dans l'admin.
+
+### Options (non obligatoires)
 
 | Variable | Rôle |
 |---|---|
-| `PORT` | Port du serveur (défaut 3000) |
-| `DATABASE_PATH` | Chemin de la base SQLite (défaut `./data.db`) |
-| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | Crée le premier administrateur au démarrage **si aucun admin n'existe** (aucun compte par défaut). Changez ce mot de passe après la première connexion (Profil) |
-| `ADMIN_NAME` / `ADMIN_DOB` | Nom et date de naissance optionnels de cet admin |
-| `APP_URL` | URL publique du site, utilisée dans les liens des emails (ex. `https://takecash.fr`) |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | Envoi réel des emails de vérification/réinitialisation (TLS implicite sur 465, STARTTLS sur 587) |
-| `MAIL_WEBHOOK_URL` | Alternative au SMTP : POST JSON `{from,to,subject,text}` vers votre relais email |
-
-Sans messagerie configurée, les emails ne sont **pas** simulés : l'utilisateur est informé que
-l'envoi n'a pas pu être effectué et un administrateur peut vérifier manuellement un compte.
-
-## Mise en service réelle
-
-1. Définir `ADMIN_EMAIL`/`ADMIN_PASSWORD`, démarrer, se connecter en admin, **changer le mot de passe**.
-2. Configurer la messagerie (`SMTP_*` ou `MAIL_WEBHOOK_URL`) et `APP_URL`.
-3. Dans l'administration, ajouter un **fournisseur réel** (uniquement s'il autorise explicitement les
-   récompenses en argent réel) : le système génère son secret de postback.
-4. Configurer ce fournisseur de son côté pour appeler, après chaque conversion :
-   `POST /api/postback/:slug` avec `{external_id, user_id, status, signature}` où
-   `signature = HMAC-SHA256(secret, "external_id.user_id.status")`.
-5. Créer les missions (récompense promise, conditions affichées), activer le fournisseur.
-6. Enregistrer la trésorerie réelle déposée (Paramètres) — les crédits ne sont effectués que si la
-   trésorerie couvre la récompense ; sinon le crédit est différé mais reste dû.
-7. Fixer le seuil de retrait, les moyens acceptés et les bonus de classement (0 = aucun bonus promis).
-8. Les retraits sont payés par l'exploitant (PayPal/virement), puis marqués « payé » dans l'admin.
-   Aucun virement automatique n'est exécuté par le site.
+| `PORT`, `DATABASE_PATH` | Port / emplacement de la base |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Créer un admin au démarrage (sinon, le 1er compte inscrit le devient) |
+| `APP_URL` | URL publique utilisée dans les liens email |
+| `SMTP_HOST/PORT/USER/PASS`, `MAIL_FROM` ou `MAIL_WEBHOOK_URL` | Emails réels de vérification/réinitialisation. Sans messagerie : aucun email n'est simulé, l'admin vérifie les comptes et définit les mots de passe manuellement |
+| `require_verified` (admin → Paramètres) | Exiger l'email vérifié avant les missions — désactivé par défaut |
 
 ## Fonctionnement des revenus
 
