@@ -40,6 +40,13 @@ function palierBar(info){
  <div class="rowflex" style="justify-content:space-between"><span>${line}</span>
  ${info.can_claim?'<button class="btn gold" id="btn-palier">Réclamer ma récompense</button>':''}</div></div>`;
 }
+function animateMoney(el, cents){
+  if (!el) return;
+  const dur = 750, t0 = performance.now();
+  const step = (t) => { const p = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - p, 3);
+    el.textContent = eur(Math.round(cents * e)); if (p < 1) requestAnimationFrame(step); };
+  requestAnimationFrame(step);
+}
 function bindPalier(redraw){
  const b = $('#btn-palier'); if (!b) return;
  b.onclick = async()=>{ b.disabled=true; b.textContent='En cours…';
@@ -188,7 +195,7 @@ async function vDashboard(){
  const recent = w.transactions.slice(0,5);
  $('#app').innerHTML = `<h1>Bonjour, ${esc(ME.name.split(' ')[0])}</h1>${verifyBanner()}
  <div class="grid g4">
- <div class="card stat"><span>Solde disponible</span><b class="green">${eur(w.user.balance_cents)}</b></div>
+ <div class="card stat"><span>Solde disponible</span><b class="green" id="dash-balance">${eur(w.user.balance_cents)}</b></div>
  <div class="card stat"><span>En attente de validation</span><b>${eur(w.user.pending_cents)}</b></div>
  <div class="card stat"><span>Gains cumulés</span><b>${eur(w.user.total_earned_cents)}</b></div>
  <div class="card stat"><span>Classement (semaine)</span><b>${mine?'#'+mine.rank:'—'}</b><span class="muted">${mine?mine.points+' pts':'Aucune mission validée'}</span></div>
@@ -205,6 +212,7 @@ async function vDashboard(){
  ${notifs.items.length?notifs.items.slice(0,6).map(n=>`<div class="notif"><div><strong>${esc(n.title)}</strong><br><span class="muted">${esc(n.body)}</span> <span class="small muted">· ${dateFR(n.created_at)}</span></div></div>`).join(''):'<p class="muted">Aucune notification.</p>'}
  ${notifs.items.some(n=>!n.is_read)?'<button class="btn sm ghost" id="btn-readnotif">Marquer comme lues</button>':''}</div>`;
  bindPalier(()=>vDashboard());
+ animateMoney($('#dash-balance'), w.user.balance_cents);
  const rb=$('#btn-readnotif'); if (rb) rb.onclick=async()=>{ await api('/api/notifications/read',{method:'POST',body:{}}); vDashboard(); };
 }
 async function vWallet(isHistory){
@@ -213,7 +221,7 @@ async function vWallet(isHistory){
  const statusBadge = s => ({pending:'<span class="badge pending">En attente</span>',approved:'<span class="badge pending">Approuvé</span>',paid:'<span class="badge paid">Payé</span>',rejected:'<span class="badge rejected">Refusé</span>',validated:'<span class="badge paid">Validée</span>',reversed:'<span class="badge reversed">Annulée</span>'}[s]||esc(s));
  $('#app').innerHTML = `<h1>${isHistory?'Historique':'Portefeuille'}</h1>${verifyBanner()}
  <div class="grid g4">
- <div class="card stat"><span>Disponible</span><b class="green">${eur(w.user.balance_cents)}</b></div>
+ <div class="card stat"><span>Disponible</span><b class="green" id="wallet-balance">${eur(w.user.balance_cents)}</b></div>
  <div class="card stat"><span>En attente</span><b>${eur(w.user.pending_cents)}</b></div>
  <div class="card stat"><span>Gains cumulés</span><b>${eur(w.user.total_earned_cents)}</b></div>
  <div class="card stat"><span>Bonus de classement</span><b>${eur(w.user.bonus_total_cents)}</b></div>
@@ -236,6 +244,7 @@ async function vWallet(isHistory){
  <div class="card" style="overflow-x:auto"><table><tr><th>Mission</th><th>Récompense</th><th>Statut</th><th>Date</th></tr>
  ${w.conversions.map(c=>`<tr><td>${esc(c.title)}</td><td>${eur(c.reward_cents)}</td><td>${statusBadge(c.status)}${c.note?`<br><span class="small muted">${esc(c.note)}</span>`:''}</td><td>${dateFR(c.created_at)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Aucune conversion.</td></tr>'}</table></div>
  ${isHistory?'':`<p style="margin-top:14px"><a href="#/historique">Voir l'historique complet →</a></p>`}`;
+ animateMoney($('#wallet-balance'), w.user.balance_cents);
  const f = $('#f-withdraw'); if (f) f.onsubmit = async e=>{ e.preventDefault(); const fd=new FormData(e.target);
  try{ await api('/api/withdrawals',{method:'POST',body:{amount_cents:Math.round(+fd.get('amount')*100),method:fd.get('method'),method_detail:fd.get('detail')}}); toast('Demande envoyée '); await refreshMe(); vWallet(false); }
  catch(err){ $('#w-result').innerHTML=`<div class="alert err">${esc(err.message)}</div>`; } };
