@@ -80,7 +80,8 @@ async function vMissions(){
  const pendingHtml = pending.length ? `<div class="alert"><strong>${pending.length} mission(s) en attente de validation partenaire :</strong><ul>${pending.map(c=>`<li>« ${esc(c.title)} » — ${eur(c.reward_cents)} promis, en attente de validation ${c.validation_mode==='manuel'?`<button class="btn sm ghost" data-done="${c.id}">J'ai terminé cette mission</button>`:''}</li>`).join('')}</ul></div>` : '';
  $('#app').innerHTML = `<h1>Missions</h1><p class="muted">La récompense affichée est due dès validation du partenaire. Le crédit est automatique dès réception de la confirmation signée du partenaire — jamais sur simple déclaration.</p>
  ${ME?verifyBanner():`<div class="alert">Connectez-vous pour démarrer une mission et recevoir vos récompenses. <a href="#/connexion">Se connecter</a></div>`}
- ${pendingHtml}
+  ${pendingHtml}
+  ${(pub.providers||[]).filter(p=>p.integration_type==='offerwall').map(p=>`<section><h2>${esc(p.name)} — mur d'offres</h2>${ME?`<div class="card" style="padding:8px"><iframe title="Offres ${esc(p.name)}" src="${esc((p.wall_url||'').replaceAll('{user_id}',ME.id).replaceAll('{subid}',ME.id))}" style="width:100%;height:640px;border:0;border-radius:10px" loading="lazy" sandbox="allow-scripts allow-same-origin allow-popups allow-forms"></iframe></div>`:`<div class="card muted">Connectez-vous pour voir les offres de ${esc(p.name)}.</div>`}</section>`).join('')}
  ${pub.categories.map(c=>`<section><h2 class="cat-title">${esc(c.name)}</h2>
  <div class="grid g3">${c.missions.map(m=>`<article class="card mission-card">
  <div><span class="badge">Partenaire · ${esc(m.provider_name)}</span></div>
@@ -314,20 +315,33 @@ async function vAdmin(){
  ${d.items.map(u=>`<tr><td>${esc(u.email)}${u.flagged?' ':''}</td><td>${esc(u.name)}<br><span class="small muted">${u.dob} · vérifié: ${u.email_verified?'oui':'non'}</span></td><td>${esc(u.role)}</td><td>${esc(u.status)}</td><td>${eur(u.balance_cents)}</td><td class="small">${esc(u.signup_ip)}</td>
  <td><div class="rowflex"><button class="btn sm ghost" data-u="${u.id}" data-a="toggle">${u.status==='active'?'Suspendre':'Réactiver'}</button><button class="btn sm ghost" data-u="${u.id}" data-a="flag">${u.flagged?'Retirer le drapeau':'Signaler'}</button>${u.email_verified?'':`<button class="btn sm ghost" data-u="${u.id}" data-a="verify">Vérifier l'email (manuel)</button>`}<button class="btn sm ghost" data-u="${u.id}" data-a="resetpw">Nouveau mot de passe</button></div></td></tr>`).join('')}</table></div>`;
  } else if (tab==='providers'){
- const [p,c] = await Promise.all([api('/api/admin/providers'), api('/api/admin/categories')]);
- bodyHtml = `<div class="grid g2"><div class="card"><h3>Fournisseurs publicitaires</h3><p class="muted small">Seuls les fournisseurs autorisant explicitement les récompenses en argent réel peuvent être ajoutés. Postback : <code>POST /api/postback/:slug</code> avec signature HMAC-SHA256 (<code>external_id.user_id.status</code>), anti double-crédit intégré.</p>
- ${p.items.map(x=>`<div class="notif"><div style="flex:1"><strong>${esc(x.name)}</strong> <span class="badge ${x.enabled?'paid':'rejected'}">${x.enabled?'Actif':'Désactivé'}</span> <span class="badge gold">${x.validation_mode==='manuel'?'Validation manuelle':'Postback automatique'}</span><br><span class="small muted">${esc(x.slug)} · revenu partenaire/conversion validée : ${eur(x.payout_cents)}</span></div>
- <button class="btn sm ghost" data-p="${x.id}" data-a="toggle">${x.enabled?'Désactiver':'Activer'}</button></div>`).join('')}
- <form id="f-provider" style="margin-top:16px"><h4>Ajouter un fournisseur</h4>
- <label>Slug (unique)<input name="slug" required placeholder="ex-mon-reseau"></label><label>Nom<input name="name" required></label>
- <label>Revenu par conversion validée (€)<input name="payout" type="number" step="0.01" min="0" value="0.50"></label>
- <label>Comment les missions sont-elles validées ?<select name="validation_mode"><option value="manuel">Manuel — je vérifie moi-même puis je valide dans « Conversions »</option><option value="postback">Automatique — le partenaire confirme par postback signé</option></select></label>
- <label style="font-weight:400"><input type="checkbox" name="cash" checked style="width:auto"> Le fournisseur autorise explicitement les récompenses en argent réel</label>
- <button class="btn sm">Ajouter (désactivé par défaut)</button><div id="p-result"></div></form></div>
- <div class="card"><h3>Colonnes / catégories de missions</h3>
- ${c.items.map(x=>`<div class="notif"><div style="flex:1"><strong>${esc(x.name)}</strong> <span class="badge ${x.enabled?'paid':'rejected'}">${x.enabled?'Visible':'Masquée'}</span></div><button class="btn sm ghost" data-c="${x.id}">${x.enabled?'Masquer':'Afficher'}</button></div>`).join('')}
- <form id="f-cat" style="margin-top:14px"><label>Nouvelle catégorie — nom<input name="name" required></label><label>Slug<input name="slug" required placeholder="nouvelle-cat"></label><button class="btn sm">Ajouter la colonne</button></form></div></div>`;
- } else if (tab==='missions'){
+        const [p,c] = await Promise.all([api('/api/admin/providers'), api('/api/admin/categories')]);
+        const typeLabel = x => x.integration_type==='offerwall' ? 'Mur d\u2019offres' : x.integration_type==='api' ? 'API synchronisée' : x.validation_mode==='manuel' ? 'Missions (validation manuelle)' : 'Missions (postback)';
+        bodyHtml = `<div class="grid g2"><div class="card"><h3>Fournisseurs publicitaires</h3><p class="muted small">Takecash accueille tous les types de partenaires (uniquement s\u2019ils autorisent explicitement les récompenses en argent réel) :<br>
+        \u2022 <strong>Missions + postback automatique</strong> : le réseau confirme chaque conversion (HMAC, token secret ou IP autorisées).<br>
+        \u2022 <strong>Missions + manuel</strong> : vous vérifiez puis validez dans « Conversions ».<br>
+        \u2022 <strong>Mur d\u2019offres</strong> : leur page d\u2019offres s\u2019affiche intégrée dans Missions (URL avec <code>{user_id}</code>), les gains reviennent par postback.<br>
+        \u2022 <strong>API</strong> : leurs offres sont synchronisées automatiquement dans vos missions (format JSON : tableau ou <code>{offers:[...]}</code> avec id, title, reward_cents).</p>
+        ${p.items.map(x=>`<div class="notif"><div style="flex:1"><strong>${esc(x.name)}</strong> <span class="badge ${x.enabled?'paid':'rejected'}">${x.enabled?'Actif':'Désactivé'}</span> <span class="badge gold">${typeLabel(x)}</span><br><span class="small muted">${esc(x.slug)} · revenu/conversion : ${eur(x.payout_cents)} · auth postback : ${esc(x.postback_auth||'hmac')}<br>Postback : <code>POST /api/postback/${esc(x.slug)}</code> · secret : <code>${esc(x.postback_secret)}</code></span></div>
+        <div class="rowflex">${x.integration_type==='api'?`<button class="btn sm ghost" data-sync="${x.id}">Synchroniser</button>`:''}<button class="btn sm ghost" data-p="${x.id}" data-a="toggle">${x.enabled?'Désactiver':'Activer'}</button></div></div>`).join('')}
+        <form id="f-provider" style="margin-top:16px"><h4>Ajouter un fournisseur</h4>
+        <label>Slug (unique)<input name="slug" required placeholder="ex-mon-reseau"></label><label>Nom<input name="name" required></label>
+        <label>Type d\u2019intégration<select name="integration_type" id="prov-type">
+          <option value="manuel">Missions — validation manuelle par moi</option>
+          <option value="missions">Missions — postback automatique du partenaire</option>
+          <option value="offerwall">Mur d\u2019offres intégré (iframe)</option>
+          <option value="api">Offres synchronisées par API</option></select></label>
+        <div id="row-wall" style="display:none"><label>URL du mur d\u2019offres (avec {user_id})<input name="wall_url" placeholder="https://reseau.example/wall?uid={user_id}"></label></div>
+        <div id="row-api" style="display:none"><label>URL de l\u2019API des offres<input name="api_url" placeholder="https://reseau.example/api/offers"></label><label>Clé API (optionnel)<input name="api_key" placeholder="Bearer…"></label></div>
+        <label>Revenu par conversion validée (€)<input name="payout" type="number" step="0.01" min="0" value="0.50"></label>
+        <label>Authentification du postback<select name="postback_auth" id="prov-auth"><option value="hmac">Signature HMAC-SHA256 (recommandé)</option><option value="token">Token secret</option><option value="ip">IP autorisées uniquement</option></select></label>
+        <div id="row-ips" style="display:none"><label>IP autorisées (séparées par des virgules)<input name="allowed_ips" placeholder="203.0.113.10, 198.51.100.4"></label></div>
+        <label style="font-weight:400"><input type="checkbox" name="cash" checked style="width:auto"> Le fournisseur autorise explicitement les récompenses en argent réel</label>
+        <button class="btn sm">Ajouter le fournisseur</button><div id="p-result"></div></form></div>
+        <div class="card"><h3>Colonnes / catégories de missions</h3>
+        ${c.items.map(x=>`<div class="notif"><div style="flex:1"><strong>${esc(x.name)}</strong> <span class="badge ${x.enabled?'paid':'rejected'}">${x.enabled?'Visible':'Masquée'}</span></div><button class="btn sm ghost" data-c="${x.id}">${x.enabled?'Masquer':'Afficher'}</button></div>`).join('')}
+        <form id="f-cat" style="margin-top:14px"><label>Nouvelle catégorie — nom<input name="name" required></label><label>Slug<input name="slug" required placeholder="nouvelle-cat"></label><button class="btn sm">Ajouter la colonne</button></form></div></div>`;
+} else if (tab==='missions'){
  const d = await api('/api/admin/missions'); const [p,c] = await Promise.all([api('/api/admin/providers'), api('/api/admin/categories')]);
  bodyHtml = `<div class="card"><h3>Missions</h3><div style="overflow-x:auto"><table><tr><th>Mission</th><th>Fournisseur</th><th>Catégorie</th><th>Récompense</th><th>État</th><th></th></tr>
  ${d.items.map(m=>`<tr><td>${esc(m.title)}</td><td>${esc(m.provider_name)}</td><td>${esc(m.category_name)}</td><td>${eur(m.reward_cents)}</td><td>${m.enabled?'<span class="badge paid">Active</span>':'<span class="badge rejected">Inactive</span>'}</td><td><button class="btn sm ghost" data-m="${m.id}">${m.enabled?'Désactiver':'Activer'}</button></td></tr>`).join('')}</table></div>
@@ -335,7 +349,7 @@ async function vAdmin(){
  <label>Titre<input name="title" required></label><label>Fournisseur<select name="provider_id">${p.items.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
  <label>Catégorie<select name="category_id">${c.items.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
  <label>Récompense (€)<input name="reward" type="number" step="0.01" min="0.01" required></label>
- <label>Conditions affichées à l'utilisateur<input name="conditions"></label><button class="btn sm">Créer la mission</button></form></div>`;
+ <label>Conditions affichées à l'utilisateur<input name="conditions"></label><label>Lien partenaire (macros acceptées : {user_id} {click_id})<input name="external_url" placeholder="https://partenaire.example/?uid={user_id}&click={click_id}"></label><button class="btn sm">Créer la mission</button></form></div>`;
  } else if (tab==='conversions'){
  const d = await api('/api/admin/conversions');
  bodyHtml = `<div class="card" style="overflow-x:auto"><h3>Conversions (validées, en attente, annulées)</h3><table><tr><th>#</th><th>Utilisateur</th><th>Mission</th><th>Fournisseur</th><th>Récompense</th><th>Revenu Takecash</th><th>Statut</th><th>Actions</th></tr>
@@ -392,13 +406,22 @@ function bindAdminActions(redraw, gotoTab){ document.querySelectorAll('[data-got
  document.querySelectorAll('[data-m]').forEach(b=>b.onclick=async()=>{ await api('/api/admin/missions/'+b.dataset.m,{method:'POST',body:{enabled:b.textContent.includes('Désactiver')?false:true}}); PUB=null; redraw(); });
  document.querySelectorAll('[data-cv]').forEach(b=>b.onclick=async()=>{ try{ await api('/api/admin/conversions/'+b.dataset.cv,{method:'POST',body:{action:b.dataset.a}}); toast('Conversion mise à jour'); redraw(); }catch(e){toast(e.message)} });
  document.querySelectorAll('[data-w]').forEach(b=>b.onclick=async()=>{ try{ await api('/api/admin/withdrawals/'+b.dataset.w,{method:'POST',body:{action:b.dataset.a}}); toast('Retrait mis à jour'); redraw(); }catch(e){toast(e.message)} });
- const fp=$('#f-provider'); if (fp) fp.onsubmit=async e=>{ e.preventDefault(); const f=new FormData(e.target);
- try{ await api('/api/admin/providers',{method:'POST',body:{slug:f.get('slug'),name:f.get('name'),payout_cents:Math.round(+f.get('payout')*100),requires_cash_rewards:f.get('cash')==='on',enabled:f.get('validation_mode')==='manuel',validation_mode:f.get('validation_mode')}}); toast('Fournisseur ajouté '); redraw(); }
- catch(err){ $('#p-result').innerHTML=`<div class="alert err">${esc(err.message)}</div>`; } };
+ const fp=$('#f-provider'); if (fp) fp.onsubmit=async e=>{ e.preventDefault(); const f=new FormData(e.target); const t=f.get('integration_type');
+    try{ await api('/api/admin/providers',{method:'POST',body:{slug:f.get('slug'),name:f.get('name'),payout_cents:Math.round(+f.get('payout')*100),requires_cash_rewards:f.get('cash')==='on',enabled:t==='manuel',validation_mode:t==='manuel'?'manuel':'postback',integration_type:t==='manuel'?'missions':t,wall_url:f.get('wall_url'),api_url:f.get('api_url'),api_key:f.get('api_key'),postback_auth:f.get('postback_auth'),allowed_ips:f.get('allowed_ips')}}); PUB=null; toast('Fournisseur ajouté'); redraw(); }
+    catch(err){ $('#p-result').innerHTML=`<div class="alert err">${esc(err.message)}</div>`; } };
+  const pt=$('#prov-type'); const updProvRows=()=>{ if(!pt) return; const v=pt.value;
+    const w=$('#row-wall'), a=$('#row-api'), ips=$('#row-ips'), au=$('#prov-auth');
+    if(w) w.style.display = v==='offerwall' ? '' : 'none';
+    if(a) a.style.display = v==='api' ? '' : 'none';
+    if(ips && au) ips.style.display = au.value==='ip' ? '' : 'none'; };
+  if (pt) { pt.onchange=updProvRows; const au=$('#prov-auth'); if(au) au.onchange=updProvRows; updProvRows(); }
+  document.querySelectorAll('[data-sync]').forEach(b=>b.onclick=async()=>{ b.disabled=true; b.textContent='Synchro…';
+    try{ const r=await api('/api/admin/providers/'+b.dataset.sync+'/sync',{method:'POST',body:{}}); PUB=null; toast(r.message); redraw(); }
+    catch(err){ toast(err.message); b.disabled=false; b.textContent='Synchroniser'; } });
  const fc=$('#f-cat'); if (fc) fc.onsubmit=async e=>{ e.preventDefault(); const f=new FormData(e.target);
  try{ await api('/api/admin/categories',{method:'POST',body:{name:f.get('name'),slug:f.get('slug')}}); PUB=null; redraw(); }catch(err){toast(err.message)} };
  const fm=$('#f-mission'); if (fm) fm.onsubmit=async e=>{ e.preventDefault(); const f=new FormData(e.target);
- try{ await api('/api/admin/missions',{method:'POST',body:{title:f.get('title'),provider_id:+f.get('provider_id'),category_id:+f.get('category_id'),reward_cents:Math.round(+f.get('reward')*100),conditions:f.get('conditions')}}); PUB=null; redraw(); }catch(err){toast(err.message)} };
+ try{ await api('/api/admin/missions',{method:'POST',body:{title:f.get('title'),provider_id:+f.get('provider_id'),category_id:+f.get('category_id'),reward_cents:Math.round(+f.get('reward')*100),conditions:f.get('conditions'),external_url:f.get('external_url')}}); PUB=null; redraw(); }catch(err){toast(err.message)} };
  const fs=$('#f-settings'); if (fs) fs.onsubmit=async e=>{ e.preventDefault(); const f=new FormData(e.target); const body={};
  ['treasury_cents','withdraw_min_cents','palier_points','bonus_weekly_1','bonus_weekly_2','bonus_weekly_3','bonus_monthly_1','bonus_monthly_2','bonus_monthly_3'].forEach(k=>body[k]=Math.round(+f.get(k)||0));
  body.withdraw_methods=f.get('withdraw_methods'); body.require_verified=f.get('require_verified')==='on'?'1':'0'; body.palier_reward_cents=Math.round((+f.get('palier_reward_eur')||0)*100);

@@ -36,6 +36,21 @@ puis demandent un retrait ; vous payez (PayPal/virement) et marquez « payé » 
 | `SMTP_HOST/PORT/USER/PASS`, `MAIL_FROM` ou `MAIL_WEBHOOK_URL` | Emails réels de vérification/réinitialisation. Sans messagerie : aucun email n'est simulé, l'admin vérifie les comptes et définit les mots de passe manuellement |
 | `require_verified` (admin → Paramètres) | Exiger l'email vérifié avant les missions — désactivé par défaut |
 
+## Intégrer n'importe quel fournisseur
+
+Dans l'administration, chaque fournisseur a un type d'intégration (tous exigent l'autorisation
+« récompenses en argent réel ») :
+
+| Type | Comment ça marche |
+|---|---|
+| **Missions — postback automatique** | Le réseau appelle `POST /api/postback/:slug` après chaque conversion. Authentification au choix : signature HMAC-SHA256 (recommandé), token secret, ou IP autorisées. Champs acceptés : `external_id`/`transaction_id`, `user_id`, `status`, montant en centimes ou €. Anti double-crédit par identifiant unique. |
+| **Missions — validation manuelle** | Pour vos propres partenaires : l'utilisateur clique « J'ai terminé », vous vérifiez puis validez dans « Conversions ». |
+| **Mur d'offres intégré** | Leur page d'offres (iframe) s'affiche dans « Missions » avec l'identifiant de l'utilisateur (`{user_id}` dans l'URL). Leurs postbacks créent et créditent les conversions automatiquement. |
+| **API synchronisée** | Leurs offres JSON (tableau ou `{offers:[...]}` : `id`, `title`, montant, durée, catégorie, lien) sont importées dans vos missions, à la demande (bouton Synchroniser) et toutes les 20 minutes, sans doublons. |
+
+Liens de tracking : les missions acceptent les macros `{user_id}`, `{subid}`, `{click_id}` /
+`{external_id}` dans leur URL partenaire — elles sont remplacées par les vraies valeurs au démarrage.
+
 ## Fonctionnement des revenus
 
 1. L'utilisateur réalise une mission → conversion `pending`, montant promis « en attente ».

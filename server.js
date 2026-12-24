@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS providers(
  id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
  kind TEXT NOT NULL DEFAULT 'other', description TEXT DEFAULT '',
  enabled INTEGER NOT NULL DEFAULT 0,
- postback_secret TEXT NOT NULL DEFAULT '', payout_cents INTEGER NOT NULL DEFAULT 0, validation_mode TEXT NOT NULL DEFAULT 'postback',
+ postback_secret TEXT NOT NULL DEFAULT '', payout_cents INTEGER NOT NULL DEFAULT 0, validation_mode TEXT NOT NULL DEFAULT 'postback', integration_type TEXT NOT NULL DEFAULT 'missions',
+ wall_url TEXT DEFAULT '', api_url TEXT DEFAULT '', api_key TEXT DEFAULT '', postback_auth TEXT NOT NULL DEFAULT 'hmac', allowed_ips TEXT DEFAULT '',
  requires_cash_rewards INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS categories(
  id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
@@ -42,7 +43,7 @@ CREATE TABLE IF NOT EXISTS missions(
  id INTEGER PRIMARY KEY AUTOINCREMENT, provider_id INTEGER NOT NULL, category_id INTEGER NOT NULL,
  title TEXT NOT NULL, description TEXT DEFAULT '', reward_cents INTEGER NOT NULL, points INTEGER NOT NULL,
  conditions TEXT DEFAULT '', duration TEXT DEFAULT '', external_url TEXT DEFAULT '',
- enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
+ enabled INTEGER NOT NULL DEFAULT 1, external_id TEXT DEFAULT '', created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS conversions(
  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, mission_id INTEGER NOT NULL,
  provider_id INTEGER NOT NULL, external_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
@@ -76,8 +77,18 @@ CREATE TABLE IF NOT EXISTS audit_logs(
  created_at INTEGER NOT NULL);`);
 
 // Migration douce (bases existantes) : ajout de validation_mode si absent.
-if (!db.prepare("PRAGMA table_info(providers)").all().some(c => c.name === 'validation_mode'))
-  db.exec("ALTER TABLE providers ADD COLUMN validation_mode TEXT NOT NULL DEFAULT 'postback'");
+{
+  const provCols = db.prepare("PRAGMA table_info(providers)").all().map(c => c.name);
+  const addProv = [
+    ['validation_mode', "TEXT NOT NULL DEFAULT 'postback'"],
+    ['integration_type', "TEXT NOT NULL DEFAULT 'missions'"],
+    ['wall_url', "TEXT DEFAULT ''"], ['api_url', "TEXT DEFAULT ''"], ['api_key', "TEXT DEFAULT ''"],
+    ['postback_auth', "TEXT NOT NULL DEFAULT 'hmac'"], ['allowed_ips', "TEXT DEFAULT ''"]];
+  for (const [col, def] of addProv) if (!provCols.includes(col)) db.exec(`ALTER TABLE providers ADD COLUMN ${col} ${def}`);
+  const misCols = db.prepare("PRAGMA table_info(missions)").all().map(c => c.name);
+  if (!misCols.includes('external_id')) db.exec("ALTER TABLE missions ADD COLUMN external_id TEXT DEFAULT ''");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_missions_ext ON missions(provider_id, external_id) WHERE external_id<>''");
+}
 
 /* ---------------- Helpers ---------------- */
 const now = () => Date.now();
@@ -226,6 +237,33 @@ function seed() {
 }
 seed();
 
+/* Synchronisation des offres d'un fournisseur API : JSON attendu = tableau (ou {offers:[...]})
+   d'objets {id, title, description?, reward_cents|payout (en centimes ou €), duration?, conditions?, url?, category?}. */
+async function syncProviderOffers(prov) {
+  if (!prov.api_url) throw new Error('Aucune URL API configurée pour ce fournisseur.');
+  const res = await fetch(prov.api_url, { headers: { Accept: 'application/json', ...(prov.api_key ? { Authorization: 'Bearer ' + prov.api_key } : {}) } });
+  if (!res.ok) throw new Error('API du fournisseur : HTTP ' + res.status);
+  const data = await res.json();
+  const offers = Array.isArray(data) ? data : (data.offers || data.data || data.results || []);
+  const catBySlug = (slug) => db.prepare('SELECT id FROM categories WHERE slug=?').get(slug || '');
+  let count = 0;
+  for (const o of offers) {
+    const extId = String(o.id || o.external_id || o.offer_id || '');
+    if (!extId || !o.title) continue;
+    const reward = Math.round(o.reward_cents ?? o.payout_cents ?? ((o.payout_eur ?? o.reward_eur ?? o.payout ?? o.reward ?? 0) * 100));
+    if (!reward) continue;
+    const cat = catBySlug(o.category) || catBySlug(prov.kind) || catBySlug('offres') || db.prepare('SELECT id FROM categories ORDER BY sort LIMIT 1').get();
+    if (!cat) continue;
+    const existing = db.prepare('SELECT id FROM missions WHERE provider_id=? AND external_id=?').get(prov.id, extId);
+    if (existing) db.prepare('UPDATE missions SET title=?, description=?, reward_cents=?, points=?, conditions=?, duration=?, external_url=?, category_id=?, enabled=1 WHERE id=?')
+      .run(o.title, o.description || '', reward, reward, o.conditions || '', o.duration || '', o.url || o.external_url || '', cat.id, existing.id);
+    else db.prepare('INSERT INTO missions(provider_id,category_id,title,description,reward_cents,points,conditions,duration,external_url,external_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+      .run(prov.id, cat.id, o.title, o.description || '', reward, reward, o.conditions || '', o.duration || '', o.url || o.external_url || '', extId, now());
+    count++;
+  }
+  return count;
+}
+
 /* ---------------- HTTP helpers ---------------- */
 const rate = new Map();
 function rateLimited(key, max, windowMs) { const t = now(); const a = (rate.get(key) || []).filter(x => t - x < windowMs); a.push(t); rate.set(key, a); return a.length > max; }
@@ -244,6 +282,7 @@ function makeSession(res, userId) {
 }
 const pubUser = (u) => u && ({ id: u.id, email: u.email, name: u.name, dob: u.dob, age: ageOf(u.dob), role: u.role, status: u.status, email_verified: !!u.email_verified,
   balance_cents: u.balance_cents, pending_cents: u.pending_cents, total_earned_cents: u.total_earned_cents, bonus_total_cents: u.bonus_total_cents, flagged: u.flagged });
+const applyMacros = (url, uid, ext) => (url || '').replaceAll('{user_id}', String(uid)).replaceAll('{subid}', String(uid)).replaceAll('{external_id}', String(ext || '')).replaceAll('{click_id}', String(ext || ''));
 const totalPoints = (uid) => db.prepare("SELECT COALESCE(SUM(points),0) p FROM conversions WHERE user_id=? AND status='validated'").get(uid).p;
 function palierInfo(userId) {
   const threshold = +getSetting('palier_points', 1500000), reward = +getSetting('palier_reward_cents', 0);
@@ -274,7 +313,7 @@ async function api(req, res, url) {
   if (P === '/api/public' && M === 'GET') {
     return sendJson(res, 200, {
       categories: db.prepare('SELECT * FROM categories WHERE enabled=1 ORDER BY sort').all().map(c => ({ ...c, missions: db.prepare(`SELECT m.*, p.name provider_name, p.slug provider_slug FROM missions m JOIN providers p ON p.id=m.provider_id WHERE m.category_id=? AND m.enabled=1 AND p.enabled=1 ORDER BY m.reward_cents DESC`).all(c.id) })),
-      providers: db.prepare('SELECT slug,name,kind,description FROM providers WHERE enabled=1').all(),
+      providers: db.prepare('SELECT slug,name,kind,description,integration_type,wall_url FROM providers WHERE enabled=1').all(),
       settings: publicSettings(), leaderboard_weekly: leaderboard('weekly').slice(0, 10) });
   }
   if (P === '/api/leaderboard' && M === 'GET') {
@@ -382,7 +421,7 @@ async function api(req, res, url) {
       .run(user.id, m.id, m.provider_id, ext, 'pending', m.reward_cents, m.points, now()).lastInsertRowid;
     db.prepare('UPDATE users SET pending_cents=pending_cents+? WHERE id=?').run(m.reward_cents, user.id);
     notify(user.id, 'Mission démarrée', `« ${m.title} » — ${eur(m.reward_cents)} promis si le partenaire valide.`);
-    return sendJson(res, 201, { ok: true, conversion_id: id, external_id: ext, url: m.external_url || null, message: m.validation_mode === 'manuel' ? 'Mission démarrée. Faites l\u2019action chez le partenaire, puis cliquez « J\u2019ai terminé » : un administrateur validera votre récompense.' : 'Mission démarrée chez le partenaire. Votre récompense sera créditée automatiquement dès réception de la validation du partenaire.' });
+    return sendJson(res, 201, { ok: true, conversion_id: id, external_id: ext, url: m.external_url ? applyMacros(m.external_url, user.id, ext) : null, message: m.validation_mode === 'manuel' ? 'Mission démarrée. Faites l\u2019action chez le partenaire, puis cliquez « J\u2019ai terminé » : un administrateur validera votre récompense.' : 'Mission démarrée chez le partenaire. Votre récompense sera créditée automatiquement dès réception de la validation du partenaire.' });
   }
   if (P.startsWith('/api/conversions/') && P.endsWith('/complete') && M === 'POST') {
     const id = +P.split('/')[3];
@@ -469,15 +508,29 @@ async function api(req, res, url) {
     if (P === '/api/admin/providers' && M === 'GET') return sendJson(res, 200, { items: db.prepare('SELECT * FROM providers ORDER BY id').all() });
     if (P === '/api/admin/providers' && M === 'POST' && body.slug) {
       if (!body.requires_cash_rewards) return sendJson(res, 400, { error: 'Fournisseur refusé : Takecash n\u2019intègre que des partenaires autorisant explicitement les récompenses en argent réel.' });
-      const id = db.prepare('INSERT INTO providers(slug,name,kind,description,enabled,postback_secret,payout_cents,validation_mode,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
-        .run(body.slug, body.name || body.slug, body.kind || 'other', body.description || '', body.enabled ? 1 : 0, body.postback_secret || uid(16), +body.payout_cents || 0, body.validation_mode === 'manuel' ? 'manuel' : 'postback', now()).lastInsertRowid;
-      audit(user.id, 'provider_create', body.slug);
-      return sendJson(res, 201, { ok: true, id, note: 'Module fournisseur créé (désactivé par défaut si demandé). Postback : POST /api/postback/:slug avec signature HMAC.' });
+      const itype = ['missions', 'offerwall', 'api'].includes(body.integration_type) ? body.integration_type : 'missions';
+      const vmode = body.validation_mode === 'manuel' ? 'manuel' : 'postback';
+      const pauth = ['hmac', 'token', 'ip'].includes(body.postback_auth) ? body.postback_auth : 'hmac';
+      const id = db.prepare('INSERT INTO providers(slug,name,kind,description,enabled,postback_secret,payout_cents,validation_mode,integration_type,wall_url,api_url,api_key,postback_auth,allowed_ips,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(body.slug, body.name || body.slug, body.kind || 'other', body.description || '', body.enabled ? 1 : 0, body.postback_secret || uid(16), +body.payout_cents || 0, vmode, itype, body.wall_url || '', body.api_url || '', body.api_key || '', pauth, body.allowed_ips || '', now()).lastInsertRowid;
+      audit(user.id, 'provider_create', body.slug + ' (' + itype + '/' + vmode + '/' + pauth + ')');
+      return sendJson(res, 201, { ok: true, id, note: 'Fournisseur créé. Postback : POST /api/postback/' + body.slug + ' (auth ' + pauth + ').' });
+    }
+    if (P.startsWith('/api/admin/providers/') && P.endsWith('/sync') && M === 'POST') {
+      const id = +P.split('/')[4];
+      const prov = db.prepare('SELECT * FROM providers WHERE id=?').get(id);
+      if (!prov) return sendJson(res, 404, { error: 'Fournisseur introuvable.' });
+      try { const n = await syncProviderOffers(prov); audit(user.id, 'provider_sync', prov.slug + ' x' + n); return sendJson(res, 200, { ok: true, count: n, message: n + ' offre(s) synchronisée(s) depuis ' + prov.name + '.' }); }
+      catch (e) { return sendJson(res, 400, { error: 'Synchronisation échouée : ' + e.message }); }
     }
     if (P.startsWith('/api/admin/providers/') && M === 'POST') {
       const id = +P.split('/')[4];
       if (body.enabled !== undefined) db.prepare('UPDATE providers SET enabled=? WHERE id=?').run(body.enabled ? 1 : 0, id);
       if (body.payout_cents !== undefined) db.prepare('UPDATE providers SET payout_cents=? WHERE id=?').run(+body.payout_cents || 0, id);
+      for (const col of ['wall_url', 'api_url', 'api_key', 'allowed_ips']) if (body[col] !== undefined) db.prepare(`UPDATE providers SET ${col}=? WHERE id=?`).run(body[col] || '', id);
+      if (body.integration_type) db.prepare('UPDATE providers SET integration_type=? WHERE id=?').run(['missions', 'offerwall', 'api'].includes(body.integration_type) ? body.integration_type : 'missions', id);
+      if (body.postback_auth) db.prepare('UPDATE providers SET postback_auth=? WHERE id=?').run(['hmac', 'token', 'ip'].includes(body.postback_auth) ? body.postback_auth : 'hmac', id);
+      if (body.validation_mode) db.prepare('UPDATE providers SET validation_mode=? WHERE id=?').run(body.validation_mode === 'manuel' ? 'manuel' : 'postback', id);
       audit(user.id, 'provider_update', 'provider ' + id); return sendJson(res, 200, { ok: true });
     }
     if (P === '/api/admin/categories' && M === 'GET') return sendJson(res, 200, { items: db.prepare('SELECT * FROM categories ORDER BY sort').all() });
@@ -488,8 +541,8 @@ async function api(req, res, url) {
     if (P.startsWith('/api/admin/categories/') && M === 'POST') { const id = +P.split('/')[4]; db.prepare('UPDATE categories SET enabled=? WHERE id=?').run(body.enabled ? 1 : 0, id); audit(user.id, 'category_toggle', '' + id); return sendJson(res, 200, { ok: true }); }
     if (P === '/api/admin/missions' && M === 'GET') return sendJson(res, 200, { items: db.prepare('SELECT m.*, p.name provider_name, c.name category_name FROM missions m JOIN providers p ON p.id=m.provider_id JOIN categories c ON c.id=m.category_id ORDER BY m.id DESC').all() });
     if (P === '/api/admin/missions' && M === 'POST') {
-      const id = db.prepare('INSERT INTO missions(provider_id,category_id,title,description,reward_cents,points,conditions,duration,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
-        .run(+body.provider_id, +body.category_id, body.title, body.description || '', +body.reward_cents || 0, +body.reward_cents || 0, body.conditions || '', body.duration || '', now()).lastInsertRowid;
+      const id = db.prepare('INSERT INTO missions(provider_id,category_id,title,description,reward_cents,points,conditions,duration,external_url,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
+        .run(+body.provider_id, +body.category_id, body.title, body.description || '', +body.reward_cents || 0, +body.reward_cents || 0, body.conditions || '', body.duration || '', body.external_url || '', now()).lastInsertRowid;
       audit(user.id, 'mission_create', body.title); return sendJson(res, 201, { ok: true, id });
     }
     if (P.startsWith('/api/admin/missions/') && M === 'POST') { const id = +P.split('/')[4]; db.prepare('UPDATE missions SET enabled=? WHERE id=?').run(body.enabled ? 1 : 0, id); audit(user.id, 'mission_toggle', '' + id); return sendJson(res, 200, { ok: true }); }
@@ -552,21 +605,70 @@ async function api(req, res, url) {
   return sendJson(res, 404, { error: 'Introuvable.' });
 }
 
-/* Postback signé (hors session) : POST /api/postback/:slug {external_id,user_id,status,signature} */
+/* Postback partenaire (hors session utilisateur).
+   Authentification au choix du fournisseur : HMAC (défaut), token secret, ou IP autorisées.
+   Champs acceptés : external_id|transaction_id, user_id, status (validated|completed|approved|success),
+   reward_cents|amount|payout (montant en centimes ou €). Idempotent : un même identifiant externe
+   ne peut jamais être crédité deux fois. Si la conversion n'existe pas encore (mur d'offres),
+   elle est créée automatiquement pour l'utilisateur. */
 async function postback(req, res, slug) {
   const body = await readBody(req);
   const prov = db.prepare('SELECT * FROM providers WHERE slug=? AND enabled=1').get(slug);
   if (!prov) return sendJson(res, 404, { error: 'Fournisseur inconnu/inactif.' });
-  const payload = `${body.external_id}.${body.user_id}.${body.status}`;
-  const expect = crypto.createHmac('sha256', prov.postback_secret).update(payload).digest('hex');
-  if (!body.signature || !crypto.timingSafeEqual(Buffer.from(expect), Buffer.from(String(body.signature).padEnd(expect.length)))) return sendJson(res, 401, { error: 'Signature invalide.' });
-  const conv = db.prepare('SELECT * FROM conversions WHERE provider_id=? AND external_id=?').get(prov.id, body.external_id);
-  if (!conv) return sendJson(res, 404, { error: 'Conversion inconnue.' });
-  if (conv.status !== 'pending') return sendJson(res, 200, { ok: true, duplicate: true }); // anti double-crédit
-  if (body.status === 'validated') { const r = validateConversion(conv, prov.payout_cents); return sendJson(res, 200, { ok: true, ...r }); }
-  if (body.status === 'rejected') { db.prepare("UPDATE conversions SET status='rejected', note='Refusée par le partenaire' WHERE id=?").run(conv.id); db.prepare('UPDATE users SET pending_cents=MAX(pending_cents-?,0) WHERE id=?').run(conv.reward_cents, conv.user_id); return sendJson(res, 200, { ok: true }); }
+  const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  const extId = String(body.external_id || body.transaction_id || body.tx_id || '');
+  const userId = body.user_id || body.uid || '';
+  const rawStatus = String(body.status || '').toLowerCase();
+  const mode = prov.postback_auth || 'hmac';
+  let authOk = false;
+  if (mode === 'token') authOk = String(body.token || req.headers['x-postback-token'] || '') === prov.postback_secret;
+  else if (mode === 'ip') authOk = (prov.allowed_ips || '').split(',').map(x => x.trim()).filter(Boolean).includes(ip);
+  else {
+    const payload = `${extId}.${userId}.${body.status}`;
+    const expect = crypto.createHmac('sha256', prov.postback_secret).update(payload).digest('hex');
+    const got = String(body.signature || '');
+    authOk = got.length === expect.length && crypto.timingSafeEqual(Buffer.from(expect), Buffer.from(got));
+  }
+  if (!authOk) return sendJson(res, 401, { error: 'Authentification du postback refusée.' });
+  const rewardFromBody = Math.round(body.reward_cents ?? body.amount_cents ?? body.payout_cents ?? ((body.reward_eur ?? body.payout ?? body.reward ?? 0) * 100));
+  let conv = extId ? db.prepare('SELECT * FROM conversions WHERE provider_id=? AND external_id=?').get(prov.id, extId) : null;
+  if (!conv) {
+    if (!extId || !userId || !rewardFromBody) return sendJson(res, 404, { error: 'Conversion inconnue : identifiant, utilisateur et montant requis.' });
+    const usr = db.prepare('SELECT id FROM users WHERE id=?').get(userId);
+    if (!usr) return sendJson(res, 404, { error: 'Utilisateur inconnu.' });
+    let mission = db.prepare("SELECT id FROM missions WHERE provider_id=? AND external_id='__postback__'").get(prov.id);
+    if (!mission) {
+      const cat = db.prepare("SELECT id FROM categories WHERE slug='offres'").get() || db.prepare('SELECT id FROM categories ORDER BY sort LIMIT 1').get();
+      const mid = db.prepare("INSERT INTO missions(provider_id,category_id,title,description,reward_cents,points,external_id,enabled,created_at) VALUES(?,?,?,?,?,?,?,?,?)")
+        .run(prov.id, cat.id, 'Offre partenaire (' + prov.name + ')', 'Conversion créée automatiquement par postback (mur d\u2019offres).', rewardFromBody, rewardFromBody, '__postback__', 0, now()).lastInsertRowid;
+      mission = { id: mid };
+    }
+    const cid = db.prepare('INSERT INTO conversions(user_id,mission_id,provider_id,external_id,status,reward_cents,points,created_at) VALUES(?,?,?,?,?,?,?,?)')
+      .run(usr.id, mission.id, prov.id, extId, 'pending', rewardFromBody, rewardFromBody, now()).lastInsertRowid;
+    conv = db.prepare('SELECT * FROM conversions WHERE id=?').get(cid);
+    db.prepare('UPDATE users SET pending_cents=pending_cents+? WHERE id=?').run(rewardFromBody, usr.id);
+  }
+  if (conv.status !== 'pending') return sendJson(res, 200, { ok: true, duplicate: true });
+  if (['validated', 'completed', 'complete', 'approved', 'success', '1', 'true'].includes(rawStatus)) {
+    const revenue = Math.round(body.revenue_cents ?? prov.payout_cents ?? 0);
+    const r = validateConversion(conv, revenue);
+    return sendJson(res, 200, { ok: true, ...r });
+  }
+  if (['rejected', 'denied', 'refused', '0', 'false', 'cancelled', 'canceled'].includes(rawStatus)) {
+    db.prepare("UPDATE conversions SET status='rejected', note='Refusée par le partenaire' WHERE id=?").run(conv.id);
+    db.prepare('UPDATE users SET pending_cents=MAX(pending_cents-?,0) WHERE id=?').run(conv.reward_cents, conv.user_id);
+    return sendJson(res, 200, { ok: true });
+  }
   return sendJson(res, 400, { error: 'Statut inconnu.' });
 }
+
+/* Synchro automatique des fournisseurs API toutes les 20 minutes. */
+setInterval(() => {
+  try {
+    for (const p of db.prepare("SELECT * FROM providers WHERE integration_type='api' AND enabled=1 AND api_url<>''").all())
+      syncProviderOffers(p).catch(e => console.error('[Takecash] Synchro ' + p.slug + ':', e.message));
+  } catch {}
+}, 20 * 60 * 1000);
 
 /* ---------------- Serveur ---------------- */
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
