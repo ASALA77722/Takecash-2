@@ -438,19 +438,35 @@ async function route(){
 }
 $('#burger').onclick = ()=> $('#mainnav').classList.toggle('open');
 document.querySelectorAll('#mainnav a').forEach(a=>a.addEventListener('click',()=>$('#mainnav').classList.remove('open')));
-/* Onde lumineuse globale au clic sur un bouton : fixée à la page, elle reste visible même si la page change juste après le clic */
+/* Transition de page depuis le bouton : un cercle lumineux part du point de clic,
+   grandit jusqu'à couvrir l'écran, la page change dessous, puis le cercle se
+   rétracte vers le point de clic en révélant la nouvelle page. */
 document.addEventListener('click', (e) => {
-  const b = e.target.closest('.btn');
-  if (!b) return;
-  const r = b.getBoundingClientRect();
-  const d = Math.max(r.width, r.height) * 2.4;
-  const s = document.createElement('span');
-  s.className = 'ripple-fixed';
-  s.style.width = s.style.height = d + 'px';
-  s.style.left = e.clientX + 'px';
-  s.style.top = e.clientY + 'px';
-  document.body.appendChild(s);
-  setTimeout(() => s.remove(), 700);
+  const a = e.target.closest('a[href^="#/"]');
+  if (!a || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const target = a.getAttribute('href');
+  const current = (location.hash || '#/').replace(/^#/, '');
+  if (target.replace(/^#/, '') === current) return; // même page : navigation normale
+  if (document.querySelector('.page-wipe')) { e.preventDefault(); return; } // transition déjà en cours
+  e.preventDefault();
+  const r = a.getBoundingClientRect();
+  const x = e.clientX || (r.left + r.width / 2), y = e.clientY || (r.top + r.height / 2);
+  const wipe = document.createElement('div');
+  wipe.className = 'page-wipe';
+  const d = Math.hypot(window.innerWidth, window.innerHeight) * 2.3;
+  wipe.style.width = wipe.style.height = d + 'px';
+  wipe.style.left = x + 'px'; wipe.style.top = y + 'px';
+  document.body.appendChild(wipe);
+  void wipe.offsetWidth; // force le rendu avant l'animation
+  wipe.classList.add('cover');
+  setTimeout(() => {
+    location.hash = target; // change la page sous le cercle plein écran
+    route();
+    setTimeout(() => {
+      wipe.classList.add('out');
+      setTimeout(() => wipe.remove(), 520);
+    }, 90);
+  }, 500);
 });
 window.addEventListener('hashchange', route);
 (async()=>{ await refreshMe(); route(); })();

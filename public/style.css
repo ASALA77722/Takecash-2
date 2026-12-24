@@ -280,3 +280,14 @@ input,select,textarea{transition:border-color .15s,box-shadow .15s}
 }
 .btn.danger:hover{background:linear-gradient(180deg,#38262a,#241a1e);transform:translateY(-2px)}
 .btn:focus-visible{outline:2px solid #fff;outline-offset:2px}
+
+/* Transition de page : la nouvelle page naît du bouton cliqué */
+.page-wipe{
+  position:fixed;z-index:9998;pointer-events:none;border-radius:50%;
+  background:radial-gradient(circle at 38% 34%,#ffffff 0%,#c9d1dd 58%,#8b95a5 100%);
+  transform:translate(-50%,-50%) scale(0);
+  transition:transform .48s cubic-bezier(.4,0,.2,1),opacity .45s ease;
+  box-shadow:0 0 60px rgba(255,255,255,.25);
+}
+.page-wipe.cover{transform:translate(-50%,-50%) scale(1)}
+.page-wipe.out{transform:translate(-50%,-50%) scale(.18);opacity:0}
