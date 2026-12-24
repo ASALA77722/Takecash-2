@@ -21,11 +21,8 @@ async function getPublic(){ if (!PUB) PUB = await api('/api/public'); return PUB
 function needAuth(){ if (!ME) { location.hash = '#/connexion'; return true; } return false; }
 function verifyBanner(){
   if (!ME || ME.email_verified) return '';
-  const tok = localStorage.getItem('tc_verify_token');
-  return `<div class="alert warn">📧 <strong>Email non vérifié</strong> : vérifiez votre boîte mail pour activer les récompenses.
-  ${tok?`<br><button class="btn sm" id="btn-verify-demo" style="margin-top:8px">Activer mon email (lien démo)</button>`:''}</div>`;
+  return `<div class="alert warn">📧 <strong>Email non vérifié</strong> : cliquez sur le lien reçu par email pour activer les récompenses définitivement. Pas d'email ? Vérifiez vos courriers indésirables, ou demandez à l'assistance (un administrateur peut aussi vérifier votre compte manuellement).</div>`;
 }
-function bindVerify(){ const b=$('#btn-verify-demo'); if (b) b.onclick = async()=>{ try{ await api('/api/auth/verify',{method:'POST',body:{token:localStorage.getItem('tc_verify_token')}}); localStorage.removeItem('tc_verify_token'); toast('Email vérifié ✅'); await refreshMe(); route(); }catch(e){toast(e.message)} }; }
 
 /* ---------- Pages publiques ---------- */
 async function vHome(){
@@ -34,7 +31,7 @@ async function vHome(){
   const podium = lb.slice(0,3);
   const podOrder = [podium[1], podium[0], podium[2]].filter(Boolean);
   const medal = r => r.rank===1?'🥇':r.rank===2?'🥈':'🥉';
-  const ways = pub.categories.map(c=>`<div class="card stat"><span style="font-size:30px">${c.icon}</span><h3>${esc(c.name)}</h3><p class="muted">${c.missions.length} mission(s) disponible(s), jusqu'à ${eur(Math.max(0,...c.missions.map(m=>m.reward_cents)))}</p><a href="#/missions">Voir les missions →</a></div>`).join('');
+  const ways = pub.categories.map(c=>`<div class="card stat"><span style="font-size:30px">${c.icon}</span><h3>${esc(c.name)}</h3><p class="muted">${c.missions.length? c.missions.length+' mission(s) disponible(s), jusqu’à '+eur(Math.max(...c.missions.map(m=>m.reward_cents))) : 'Aucune mission active pour le moment.'}</p><a href="#/missions">Voir les missions →</a></div>`).join('');
   $('#app').innerHTML = `
   <section class="hero"><span class="kicker">Plateforme de récompenses</span>
     <h1>Gagnez des <span class="green">euros</span> en réalisant des missions simples</h1>
@@ -49,14 +46,14 @@ async function vHome(){
     <div class="card"><h3>3. Takecash crédite</h3><p class="muted">La récompense promise est créditée sur votre portefeuille, selon les conditions annoncées.</p></div>
     <div class="card"><h3>4. Vous retirez vos gains</h3><p class="muted">Dès le seuil atteint, demandez un paiement par PayPal ou virement.</p></div>
   </div>
-  <h2>🏆 Classement de la semaine <span class="small muted">(aperçu démo)</span></h2>
-  ${podium.length?`<div class="podium">${podOrder.map(p=>`<div class="pod ${p.rank===1?'first':''}"><div class="place">${medal(p)}</div><strong>${esc(p.name)}</strong><br><span class="pts">${p.points} pts</span><br><span class="muted small">${eur(p.earned_cents)} gagnés</span></div>`).join('')}</div>`:''}
+  <h2>🏆 Classement de la semaine</h2>
+  ${podium.length?`<div class="podium">${podOrder.map(p=>`<div class="pod ${p.rank===1?'first':''}"><div class="place">${medal(p)}</div><strong>${esc(p.name)}</strong><br><span class="pts">${p.points} pts</span><br><span class="muted small">${eur(p.earned_cents)} gagnés</span></div>`).join('')}</div>`:`<p class="muted center">Aucune mission validée cette semaine pour le moment — le classement se remplira dès les premières validations partenaires.</p>`}
   <p class="center"><a class="btn ghost" href="#/classement">Voir le classement complet et les bonus</a></p>
   <h2>❓ Questions fréquentes</h2>
   ${[['Comment suis-je payé ?','Chaque mission est validée par le partenaire publicitaire. Takecash crédite alors la récompense promise sur votre portefeuille. Vous pouvez retirer dès le seuil minimum affiché (modifiable en administration).'],
     ['Dois-je payer pour participer au classement ?','Non. Aucune mise ni aucun paiement n\u2019est nécessaire. Les points viennent uniquement des missions validées, et les bonus sont financés par les revenus publicitaires.'],
     ['Pourquoi ma récompense est-elle « en attente » ?','Le partenaire peut mettre quelques heures à valider. Votre solde en attente devient disponible dès la validation reçue et vérifiée.'],
-    ['Quels fournisseurs sont intégrés ?','Uniquement des partenaires autorisant explicitement les récompenses en argent réel. En démonstration, les fournisseurs sont clairement étiquetés « DÉMO ».'],
+    ['Quels fournisseurs sont intégrés ?','Uniquement des partenaires autorisant explicitement les récompenses en argent réel, intégrés par l’administrateur avec validation par postback signé. Aucune mission n’apparaît tant qu’un vrai partenaire n’est pas connecté.'],
     ['Puis-je créer plusieurs comptes ?','Non. Un seul compte par personne : les comptes multiples détectés sont signalés et peuvent être suspendus.']]
     .map(f=>`<details class="faq"><summary>${f[0]}</summary><p class="muted">${f[1]}</p></details>`).join('')}
   <div class="card center" style="margin-top:30px"><h3>Prêt à gagner vos premiers euros ?</h3><a class="btn" href="#/inscription">Créer un compte gratuit</a></div>`;
@@ -65,30 +62,24 @@ async function vMissions(){
   const pub = await getPublic();
   let pending = [];
   if (ME) { try { pending = (await api('/api/wallet')).conversions.filter(c=>c.status==='pending'); } catch{} }
-  const pendingHtml = pending.length ? `<div class="alert">⏳ <strong>${pending.length} mission(s) en attente de validation partenaire :</strong><ul>${pending.map(c=>`<li>« ${esc(c.title)} » — ${eur(c.reward_cents)} ${c.provider_id?'<button class="btn sm ghost" data-sim="'+c.id+'">Simuler la validation (démo)</button>':''}</li>`).join('')}</ul></div>` : '';
-  $('#app').innerHTML = `<h1>🎯 Missions</h1><p class="muted">La récompense affichée est due dès validation du partenaire. Les fournisseurs « DÉMO » sont des simulations clairement identifiées.</p>
+  const pendingHtml = pending.length ? `<div class="alert">⏳ <strong>${pending.length} mission(s) en attente de validation partenaire :</strong><ul>${pending.map(c=>`<li>« ${esc(c.title)} » — ${eur(c.reward_cents)} promis, en attente de la validation du partenaire</li>`).join('')}</ul></div>` : '';
+  $('#app').innerHTML = `<h1>🎯 Missions</h1><p class="muted">La récompense affichée est due dès validation du partenaire. Le crédit est automatique dès réception de la confirmation signée du partenaire — jamais sur simple déclaration.</p>
   ${ME?verifyBanner():`<div class="alert">Connectez-vous pour démarrer une mission et recevoir vos récompenses. <a href="#/connexion">Se connecter</a></div>`}
   ${pendingHtml}
   ${pub.categories.map(c=>`<section><h2 class="cat-title">${c.icon} ${esc(c.name)}</h2>
     <div class="grid g3">${c.missions.map(m=>`<article class="card mission-card">
-      <div><span class="badge ${m.provider_mode==='demo'?'demo':''}">${m.provider_mode==='demo'?'Fournisseur DÉMO':'Partenaire'} · ${esc(m.provider_name)}</span></div>
+      <div><span class="badge">Partenaire · ${esc(m.provider_name)}</span></div>
       <h3>${esc(m.title)}</h3><p class="muted" style="margin:0">${esc(m.description)}</p>
       <p class="small muted">⏱ ${esc(m.duration||'—')} · ⭐ ${m.points} pts<br>📌 ${esc(m.conditions||'Conditions standards du partenaire')}</p>
       <div class="rowflex" style="justify-content:space-between;margin-top:auto"><span class="reward">${eur(m.reward_cents)}</span>
       <button class="btn sm" data-start="${m.id}">Démarrer</button></div></article>`).join('') || '<p class="muted">Aucune mission active dans cette catégorie pour le moment.</p>'}</div></section>`).join('')}`;
-  bindVerify();
   document.querySelectorAll('[data-start]').forEach(b=>b.onclick=async()=>{
     if (!ME){ location.hash='#/connexion'; return; }
     b.disabled=true; b.textContent='Démarrage…';
     try{ const r = await fetch('/api/missions/start',{method:'POST',headers:{'Content-Type':'application/json','X-Takecash':'1'},body:JSON.stringify({mission_id:+b.dataset.start})}).then(x=>x.json());
       if (r.error) throw new Error(r.error);
-      toast(r.message); sessionStorage.setItem('tc_conv_'+r.conversion_id,'1'); vMissions();
+      toast(r.message); if (r.url) window.open(r.url, '_blank', 'noopener'); vMissions();
     }catch(e){ toast(e.message); b.disabled=false; b.textContent='Démarrer'; }
-  });
-  document.querySelectorAll('[data-sim]').forEach(b=>b.onclick=async()=>{
-    b.disabled=true; b.textContent='Validation…';
-    try{ const r = await api(`/api/conversions/${b.dataset.sim}/simulate`,{method:'POST',body:{}}); toast(r.message); await refreshMe(); vMissions(); }
-    catch(e){ toast(e.message); b.disabled=false; }
   });
 }
 async function vLeaderboard(){
@@ -113,9 +104,9 @@ async function vLeaderboard(){
 }
 function legalPages(){
   const pages = {
-    mentions:['Mentions légales',`<p><strong>Éditeur :</strong> Takecash (plateforme de démonstration). Directeur de la publication : l'administrateur du site [à compléter avant mise en production].</p><p><strong>Hébergement :</strong> [à compléter avant mise en production].</p><p>Ce site est une démonstration technique : les fournisseurs étiquetés « DÉMO » et les montants affichés ne constituent pas des offres commerciales réelles. Aucun paiement réel n'est effectué avant la validation des partenaires et des conditions applicables.</p>`],
-    confidentialite:['Politique de confidentialité',`<p>Takecash collecte uniquement les données nécessaires au fonctionnement du service : email, pseudonyme, date de naissance (vérification de l'âge 18+), historique des missions et des transactions.</p><p>Les mots de passe sont stockés hachés (scrypt). Les données ne sont jamais vendues. Conformément au RGPD, vous disposez d'un droit d'accès, de rectification et de suppression : contactez l'assistance via la page dédiée.</p><p>En mode démonstration, les emails de vérification sont simulés.</p>`],
-    cgu:[`Conditions d'utilisation`, `<p><strong>1. Accès :</strong> Takecash est réservé aux personnes âgées de 18 ans et plus. Un seul compte par personne est autorisé ; les comptes multiples frauduleux peuvent être suspendus.</p><p><strong>2. Missions :</strong> l'utilisateur réalise une mission proposée par un partenaire. La récompense n'est due qu'après validation vérifiée auprès du fournisseur. Aucune récompense n'est créditée sur la seule déclaration de l'utilisateur, et les doubles crédits sont impossibles (identifiant externe unique).</p><p><strong>3. Revenus et trésorerie :</strong> les partenaires versent leurs revenus publicitaires à Takecash, qui paie les utilisateurs. Un crédit peut être différé si la trésorerie est temporairement insuffisante — il reste dû.</p><p><strong>4. Classement :</strong> gratuit, sans mise ni paiement. Les bonus du podium sont supplémentaires et n'affectent pas les récompenses de missions.</p><p><strong>5. Retraits :</strong> seuil minimum et moyens de paiement affichés dans le portefeuille. Takecash se réserve le droit de vérifier l'identité et de refuser les demandes frauduleuses (montant recrédité en cas de refus).</p><p><strong>6. Démonstration :</strong> tant que les partenaires ne sont pas intégrés, les données sont des simulations identifiées comme telles et aucun paiement réel n'est effectué.</p>`],
+    mentions:['Mentions légales',`<p><strong>Éditeur :</strong> Takecash, exploitée par l'administrateur du site. Les coordonnées de l'éditeur et de l'hébergeur doivent être publiées ici avant toute exploitation commerciale.</p><p>Takecash ne présente que des missions de partenaires réellement intégrés par l'administrateur. Aucune récompense n'est créditée sans validation vérifiée du partenaire, et aucun paiement n'est promis sans couverture de trésorerie.</p>`],
+    confidentialite:['Politique de confidentialité',`<p>Takecash collecte uniquement les données nécessaires au fonctionnement du service : email, pseudonyme, date de naissance (vérification de l'âge 18+), historique des missions et des transactions.</p><p>Les mots de passe sont stockés hachés (scrypt). Les données ne sont jamais vendues. Conformément au RGPD, vous disposez d'un droit d'accès, de rectification et de suppression : contactez l'assistance via la page dédiée.</p>`],
+    cgu:[`Conditions d'utilisation`, `<p><strong>1. Accès :</strong> Takecash est réservé aux personnes âgées de 18 ans et plus. Un seul compte par personne est autorisé ; les comptes multiples frauduleux peuvent être suspendus.</p><p><strong>2. Missions :</strong> l'utilisateur réalise une mission proposée par un partenaire. La récompense n'est due qu'après validation vérifiée auprès du fournisseur. Aucune récompense n'est créditée sur la seule déclaration de l'utilisateur, et les doubles crédits sont impossibles (identifiant externe unique).</p><p><strong>3. Revenus et trésorerie :</strong> les partenaires versent leurs revenus publicitaires à Takecash, qui paie les utilisateurs. Un crédit peut être différé si la trésorerie est temporairement insuffisante — il reste dû.</p><p><strong>4. Classement :</strong> gratuit, sans mise ni paiement. Les bonus du podium sont supplémentaires et n'affectent pas les récompenses de missions.</p><p><strong>5. Retraits :</strong> seuil minimum et moyens de paiement affichés dans le portefeuille. Takecash se réserve le droit de vérifier l'identité et de refuser les demandes frauduleuses (montant recrédité en cas de refus).</p><p><strong>6. Paiements :</strong> les retraits sont exécutés par l'exploitant (PayPal ou virement) après vérification de la demande, puis marqués comme payés dans l'historique de l'utilisateur.</p>`],
   };
   return pages;
 }
@@ -135,9 +126,7 @@ function vRegister(){
     e.preventDefault(); const f = new FormData(e.target);
     let device = localStorage.getItem('tc_device'); if (!device){ device = Math.random().toString(36).slice(2)+Date.now(); localStorage.setItem('tc_device',device); }
     try{ const r = await api('/api/auth/register',{method:'POST',body:{name:f.get('name'),email:f.get('email'),password:f.get('password'),dob:f.get('dob'),accept_terms:f.get('accept')==='on',device_id:device}});
-      if (r.demo_verify_token) localStorage.setItem('tc_verify_token', r.demo_verify_token);
-      $('#reg-result').innerHTML = `<div class="alert">✅ Compte créé ! ${r.demo_verify_token?`Mode démo : <button class="btn sm" id="btn-verify-demo">Activer mon email (simulation)</button>`:''}<br><a href="#/connexion">Se connecter →</a></div>`;
-      bindVerify();
+      $('#reg-result').innerHTML = `<div class="alert ${r.mail_sent?'':'warn'}">✅ ${esc(r.message)}<br><a href="#/connexion">Se connecter →</a></div>`;
     }catch(err){ $('#reg-result').innerHTML = `<div class="alert err">${esc(err.message)}</div>`; }
   };
 }
@@ -146,23 +135,36 @@ function vLogin(){
   <form id="f-login"><label>Email<input name="email" type="email" required></label><label>Mot de passe<input name="password" type="password" required></label>
   <button class="btn" style="width:100%">Se connecter</button></form><div id="login-result"></div>
   <p class="small"><a href="#/reset">Mot de passe oublié ?</a></p>
-  <div class="alert warn small">🎭 <strong>Comptes de démonstration</strong><br>Utilisateur : <code>demo@takecash.fr</code> / <code>Demo123!</code><br>Administrateur : <code>admin@takecash.fr</code> / <code>Admin123!</code></div>
   <p class="muted small center">Pas encore de compte ? <a href="#/inscription">S'inscrire</a></p></div>`;
   $('#f-login').onsubmit = async e=>{ e.preventDefault(); const f=new FormData(e.target);
     try{ await api('/api/auth/login',{method:'POST',body:{email:f.get('email'),password:f.get('password')}}); await refreshMe(); toast('Bienvenue 👋'); location.hash = ME.role==='admin' ? '#/admin' : '#/dashboard'; route(); }
     catch(err){ $('#login-result').innerHTML = `<div class="alert err">${esc(err.message)}</div>`; } };
 }
-function vReset(){
-  $('#app').innerHTML = `<div class="formwrap card"><h1 style="font-size:26px">Réinitialiser le mot de passe</h1>
-  <form id="f-forgot"><label>Email du compte<input name="email" type="email" required></label><button class="btn ghost" style="width:100%">Recevoir le lien (démo)</button></form>
-  <div id="reset-step"></div><div id="reset-result"></div></div>`;
+function vReset(initialToken){
+  $('#app').innerHTML = `<div class="formwrap card"><h1 style="font-size:26px">Mot de passe oublié</h1>
+  <p class="muted">Saisissez l'email de votre compte : si un compte correspond, un lien de réinitialisation (valable 1 heure) vous y sera envoyé.</p>
+  <form id="f-forgot"><label>Email du compte<input name="email" type="email" required></label><button class="btn ghost" style="width:100%">Recevoir le lien par email</button></form>
+  <div id="reset-result"></div>
+  <hr style="border-color:var(--line);margin:22px 0">
+  <h3 style="font-size:18px">Vous avez reçu un lien de réinitialisation ?</h3>
+  <p class="muted small">Le lien de l'email ouvre cette page pré-remplie. Vous pouvez aussi coller le code reçu.</p>
+  <form id="f-reset"><label>Code reçu par email<input name="token" required value="${esc(initialToken||'')}"></label>
+  <label>Nouveau mot de passe<input name="password" type="password" required minlength="8"></label>
+  <button class="btn" style="width:100%">Réinitialiser le mot de passe</button></form></div>`;
   $('#f-forgot').onsubmit = async e=>{ e.preventDefault(); const f=new FormData(e.target);
     try{ const r = await api('/api/auth/forgot',{method:'POST',body:{email:f.get('email')}});
-      $('#reset-step').innerHTML = r.demo_reset_token ? `<div class="alert">Mode démo — jeton : <code>${esc(r.demo_reset_token)}</code>
-      <form id="f-reset"><label>Jeton reçu<input name="token" required></label><label>Nouveau mot de passe<input name="password" type="password" required minlength="8"></label><button class="btn" style="width:100%">Réinitialiser</button></form></div>` : `<div class="alert">${esc(r.message||'')}</div>`;
-      const fr=$('#f-reset'); if (fr) fr.onsubmit = async ev=>{ ev.preventDefault(); const ff=new FormData(ev.target);
-        try{ await api('/api/auth/reset',{method:'POST',body:{token:ff.get('token'),password:ff.get('password')}}); toast('Mot de passe mis à jour ✅'); location.hash='#/connexion'; }catch(err){ $('#reset-result').innerHTML=`<div class="alert err">${esc(err.message)}</div>`; } };
-    }catch(err){ toast(err.message); } };
+      $('#reset-result').innerHTML = `<div class="alert ${r.mail_sent?'':'warn'}">${esc(r.message)}</div>`;
+    }catch(err){ $('#reset-result').innerHTML = `<div class="alert err">${esc(err.message)}</div>`; } };
+  $('#f-reset').onsubmit = async e=>{ e.preventDefault(); const f=new FormData(e.target);
+    try{ await api('/api/auth/reset',{method:'POST',body:{token:f.get('token'),password:f.get('password')}}); toast('Mot de passe mis à jour ✅'); location.hash='#/connexion'; route(); }
+    catch(err){ $('#reset-result').innerHTML = `<div class="alert err">${esc(err.message)}</div>`; } };
+}
+async function vVerify(token){
+  $('#app').innerHTML = `<div class="formwrap card center"><h1 style="font-size:26px">Vérification de l'email…</h1><p class="muted">Validation du lien reçu par email.</p></div>`;
+  try{ await api('/api/auth/verify',{method:'POST',body:{token}});
+    $('#app').innerHTML = `<div class="formwrap card center"><h1 style="font-size:26px">✅ Email vérifié</h1><p class="muted">Votre compte est activé : vous pouvez maintenant réaliser des missions et recevoir vos récompenses.</p><a class="btn" href="#/connexion">Se connecter</a></div>`;
+    await refreshMe();
+  }catch(e){ $('#app').innerHTML = `<div class="formwrap card center"><h1 style="font-size:26px">Lien invalide ou déjà utilisé</h1><p class="muted">${esc(e.message)}</p><a class="btn ghost" href="#/connexion">Se connecter</a></div>`; }
 }
 
 /* ---------- Espace utilisateur ---------- */
@@ -188,7 +190,6 @@ async function vDashboard(){
   <div class="card" style="margin-top:16px"><h3>📬 Notifications</h3>
   ${notifs.items.length?notifs.items.slice(0,6).map(n=>`<div class="notif"><div><strong>${esc(n.title)}</strong><br><span class="muted">${esc(n.body)}</span> <span class="small muted">· ${dateFR(n.created_at)}</span></div></div>`).join(''):'<p class="muted">Aucune notification.</p>'}
   ${notifs.items.some(n=>!n.is_read)?'<button class="btn sm ghost" id="btn-readnotif">Marquer comme lues</button>':''}</div>`;
-  bindVerify();
   const rb=$('#btn-readnotif'); if (rb) rb.onclick=async()=>{ await api('/api/notifications/read',{method:'POST',body:{}}); vDashboard(); };
 }
 async function vWallet(isHistory){
@@ -207,7 +208,7 @@ async function vWallet(isHistory){
       <p class="muted small">Seuil minimum : ${eur(min)} · Moyens : ${esc(w.settings.withdraw_methods.join(', '))}</p>
       <label>Montant (€)<input name="amount" type="number" step="0.01" min="${min/100}" value="${(Math.max(min,w.user.balance_cents)/100).toFixed(2)}" required></label>
       <label>Moyen de retrait<select name="method">${w.settings.withdraw_methods.map(m=>`<option>${esc(m)}</option>`).join('')}</select></label>
-      <label>Détail (email PayPal ou IBAN — démo : texte libre)<input name="detail" placeholder="vous@exemple.fr"></label>
+      <label>Détail (email PayPal ou IBAN)<input name="detail" placeholder="vous@exemple.fr"></label>
       <button class="btn" ${w.user.balance_cents<min?'disabled':''}>${w.user.balance_cents<min?`Solde insuffisant (min. ${eur(min)})`:'Demander le retrait'}</button>
       <div id="w-result"></div></form>
     <div class="card"><h3>Mes demandes de retrait</h3>
@@ -220,7 +221,6 @@ async function vWallet(isHistory){
   <div class="card" style="overflow-x:auto"><table><tr><th>Mission</th><th>Récompense</th><th>Statut</th><th>Date</th></tr>
   ${w.conversions.map(c=>`<tr><td>${esc(c.title)}</td><td>${eur(c.reward_cents)}</td><td>${statusBadge(c.status)}${c.note?`<br><span class="small muted">${esc(c.note)}</span>`:''}</td><td>${dateFR(c.created_at)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Aucune conversion.</td></tr>'}</table></div>
   ${isHistory?'':`<p style="margin-top:14px"><a href="#/historique">Voir l'historique complet →</a></p>`}`;
-  bindVerify();
   const f = $('#f-withdraw'); if (f) f.onsubmit = async e=>{ e.preventDefault(); const fd=new FormData(e.target);
     try{ await api('/api/withdrawals',{method:'POST',body:{amount_cents:Math.round(+fd.get('amount')*100),method:fd.get('method'),method_detail:fd.get('detail')}}); toast('Demande envoyée ✅'); await refreshMe(); vWallet(false); }
     catch(err){ $('#w-result').innerHTML=`<div class="alert err">${esc(err.message)}</div>`; } };
@@ -231,15 +231,21 @@ function vProfile(){
   <div class="grid g2"><form class="card" id="f-profile"><h3>Informations</h3>
     <label>Nom / pseudo<input name="name" value="${esc(ME.name)}" maxlength="60"></label>
     <label>Email<input value="${esc(ME.email)}" disabled></label>
-    <label>Âge<input value="${ME.age} ans (vérifié à l'inscription)" disabled></label>
+    <label>Âge<input value="${ME.dob? ME.age+' ans (vérifié à l’inscription)' : '—'}" disabled></label>
     <label>Email vérifié<input value="${ME.email_verified?'Oui':'Non'}" disabled></label>
     <button class="btn">Enregistrer</button></form>
+  <form class="card" id="f-password"><h3>Changer le mot de passe</h3>
+    <label>Mot de passe actuel<input name="current" type="password" required></label>
+    <label>Nouveau mot de passe (8 caractères min.)<input name="password" type="password" required minlength="8"></label>
+    <button class="btn">Mettre à jour</button><div id="pw-result"></div></form>
   <div class="card"><h3>Session</h3><p class="muted">Rôle : ${esc(ME.role)} · Membre depuis votre inscription.</p>
     <button class="btn danger" id="btn-logout">Se déconnecter</button>
     <p class="muted small" style="margin-top:16px">Pour supprimer vos données (RGPD), contactez l'assistance.</p></div></div>`;
-  bindVerify();
   $('#f-profile').onsubmit = async e=>{ e.preventDefault(); const f=new FormData(e.target);
     try{ await api('/api/profile',{method:'POST',body:{name:f.get('name')}}); await refreshMe(); toast('Profil mis à jour ✅'); }catch(err){toast(err.message)} };
+  $('#f-password').onsubmit = async e=>{ e.preventDefault(); const fd=new FormData(e.target);
+    try{ const r=await api('/api/change-password',{method:'POST',body:{current:fd.get('current'),password:fd.get('password')}}); ME=null; renderNav(); toast(r.message); location.hash='#/connexion'; route(); }
+    catch(err){ $('#pw-result').innerHTML=`<div class="alert err">${esc(err.message)}</div>`; } };
   $('#btn-logout').onclick = async()=>{ await api('/api/auth/logout',{method:'POST',body:{}}); ME=null; renderNav(); location.hash='#/'; route(); };
 }
 async function vSupport(){
@@ -255,7 +261,7 @@ async function vSupport(){
 
 /* ---------- Administration ---------- */
 async function vAdmin(){
-  if (!ME || ME.role!=='admin'){ $('#app').innerHTML = `<div class="formwrap card"><h1 style="font-size:24px">Accès réservé</h1><p class="muted">Connectez-vous avec un compte administrateur (admin@takecash.fr).</p><a class="btn" href="#/connexion">Connexion admin</a></div>`; return; }
+  if (!ME || ME.role!=='admin'){ $('#app').innerHTML = `<div class="formwrap card"><h1 style="font-size:24px">Accès réservé</h1><p class="muted">Connectez-vous avec un compte disposant du rôle administrateur.</p><a class="btn" href="#/connexion">Connexion admin</a></div>`; return; }
   let tab = sessionStorage.getItem('tc_admin_tab') || 'overview';
   const draw = async()=>{
     let bodyHtml = '<p class="muted">Chargement…</p>';
@@ -277,11 +283,11 @@ async function vAdmin(){
         const d = await api('/api/admin/users');
         bodyHtml = `<div class="card" style="overflow-x:auto"><table><tr><th>Email</th><th>Nom</th><th>Rôle</th><th>Statut</th><th>Solde</th><th>IP</th><th>Actions</th></tr>
         ${d.items.map(u=>`<tr><td>${esc(u.email)}${u.flagged?' 🚨':''}</td><td>${esc(u.name)}<br><span class="small muted">${u.dob} · vérifié: ${u.email_verified?'oui':'non'}</span></td><td>${esc(u.role)}</td><td>${esc(u.status)}</td><td>${eur(u.balance_cents)}</td><td class="small">${esc(u.signup_ip)}</td>
-        <td><div class="rowflex"><button class="btn sm ghost" data-u="${u.id}" data-a="toggle">${u.status==='active'?'Suspendre':'Réactiver'}</button><button class="btn sm ghost" data-u="${u.id}" data-a="flag">${u.flagged?'Retirer le drapeau':'Signaler'}</button></div></td></tr>`).join('')}</table></div>`;
+        <td><div class="rowflex"><button class="btn sm ghost" data-u="${u.id}" data-a="toggle">${u.status==='active'?'Suspendre':'Réactiver'}</button><button class="btn sm ghost" data-u="${u.id}" data-a="flag">${u.flagged?'Retirer le drapeau':'Signaler'}</button>${u.email_verified?'':`<button class="btn sm ghost" data-u="${u.id}" data-a="verify">Vérifier l'email (manuel)</button>`}</div></td></tr>`).join('')}</table></div>`;
       } else if (tab==='providers'){
         const [p,c] = await Promise.all([api('/api/admin/providers'), api('/api/admin/categories')]);
         bodyHtml = `<div class="grid g2"><div class="card"><h3>Fournisseurs publicitaires</h3><p class="muted small">Seuls les fournisseurs autorisant explicitement les récompenses en argent réel peuvent être ajoutés. Postback : <code>POST /api/postback/:slug</code> avec signature HMAC-SHA256 (<code>external_id.user_id.status</code>), anti double-crédit intégré.</p>
-        ${p.items.map(x=>`<div class="notif"><div style="flex:1"><strong>${esc(x.name)}</strong> <span class="badge ${x.mode==='demo'?'demo':''}">${x.mode}</span> <span class="badge ${x.enabled?'paid':'rejected'}">${x.enabled?'Actif':'Désactivé'}</span><br><span class="small muted">${esc(x.slug)} · revenu partenaire/conversion validée : ${eur(x.payout_cents)}</span></div>
+        ${p.items.map(x=>`<div class="notif"><div style="flex:1"><strong>${esc(x.name)}</strong> <span class="badge ${x.enabled?'paid':'rejected'}">${x.enabled?'Actif':'Désactivé'}</span><br><span class="small muted">${esc(x.slug)} · revenu partenaire/conversion validée : ${eur(x.payout_cents)}</span></div>
         <button class="btn sm ghost" data-p="${x.id}" data-a="toggle">${x.enabled?'Désactiver':'Activer'}</button></div>`).join('')}
         <form id="f-provider" style="margin-top:16px"><h4>Ajouter un fournisseur</h4>
         <label>Slug (unique)<input name="slug" required placeholder="ex-mon-reseau"></label><label>Nom<input name="name" required></label>
@@ -310,7 +316,7 @@ async function vAdmin(){
         bodyHtml = `<div class="card" style="overflow-x:auto"><h3>Demandes de retrait & paiements</h3><table><tr><th>#</th><th>Utilisateur</th><th>Montant</th><th>Moyen / détail</th><th>Statut</th><th>Actions</th></tr>
         ${d.items.map(x=>`<tr><td>${x.id}</td><td class="small">${esc(x.email)}</td><td><strong>${eur(x.amount_cents)}</strong></td><td>${esc(x.method)}<br><span class="small muted">${esc(x.method_detail||'—')}</span></td><td>${esc(x.status)}</td>
         <td>${x.status==='pending'||x.status==='approved'?`<div class="rowflex"><button class="btn sm" data-w="${x.id}" data-a="pay">Marquer payé</button><button class="btn sm danger" data-w="${x.id}" data-a="reject">Refuser (recréditer)</button></div>`:''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Aucune demande.</td></tr>'}</table>
-        <p class="small muted">« Marquer payé » est une action manuelle de l'administrateur : en démonstration, aucun virement réel n'est exécuté.</p></div>`;
+        <p class="small muted">« Marquer payé » confirme que vous avez effectué le paiement sur votre propre moyen (PayPal/virement) pour cet utilisateur. Aucun virement automatique n'est exécuté par le site.</p></div>`;
       } else if (tab==='settings'){
         const d = await api('/api/admin/settings'); const r = d.raw;
         bodyHtml = `<div class="grid g2"><form class="card" id="f-settings"><h3>Paramètres financiers</h3>
@@ -342,7 +348,7 @@ async function vAdmin(){
 }
 function bindAdminActions(redraw){
   document.querySelectorAll('[data-u]').forEach(b=>b.onclick=async()=>{ const id=b.dataset.u;
-    const body = b.dataset.a==='toggle' ? {status: b.textContent.includes('Suspendre')?'banned':'active'} : {flagged: b.textContent.includes('Signaler')};
+    const body = b.dataset.a==='toggle' ? {status: b.textContent.includes('Suspendre')?'banned':'active'} : b.dataset.a==='verify' ? {verify_email:true} : {flagged: b.textContent.includes('Signaler')};
     await api('/api/admin/users/'+id,{method:'POST',body}); toast('Utilisateur mis à jour'); redraw(); });
   document.querySelectorAll('[data-p]').forEach(b=>b.onclick=async()=>{ await api('/api/admin/providers/'+b.dataset.p,{method:'POST',body:{enabled:b.textContent.includes('Désactiver')?false:true}}); redraw(); });
   document.querySelectorAll('[data-c]').forEach(b=>b.onclick=async()=>{ await api('/api/admin/categories/'+b.dataset.c,{method:'POST',body:{enabled:b.textContent.includes('Masquer')?false:true}}); PUB=null; redraw(); });
@@ -371,6 +377,8 @@ async function route(){
   const h = (location.hash || '#/').replace(/^#\//,'').split('?')[0];
   window.scrollTo(0,0);
   try{
+    if (h.startsWith('verify/')){ await vVerify(decodeURIComponent(h.slice(7))); return; }
+    if (h.startsWith('reset/')){ vReset(decodeURIComponent(h.slice(6))); return; }
     switch(h){
       case '': case 'accueil': await vHome(); break;
       case 'inscription': vRegister(); break;
