@@ -34,7 +34,7 @@ function palierBar(info){
  : info.can_claim
  ? `Palier atteint ! Vous pouvez réclamer votre récompense.`
  : `<strong>${fmtPts(info.points)}</strong> / ${fmtPts(info.palier_points)} points — plus que <strong>${fmtPts(info.remaining)}</strong> avant le palier`;
- return `<div class="card" style="margin-top:16px;border-color:#2f6b45">
+ return `<div class="card palier-card" style="margin-top:16px">
  <div class="rowflex" style="justify-content:space-between"><h3 style="margin:0">Palier : ${fmtPts(info.palier_points)} points</h3><span class="badge gold">${pct} %</span></div>
  <div class="progress" style="margin:12px 0;height:14px"><i style="width:${pct}%"></i></div>
  <div class="rowflex" style="justify-content:space-between"><span>${line}</span>

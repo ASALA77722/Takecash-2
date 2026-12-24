@@ -133,3 +133,37 @@ details.faq summary{cursor:pointer;font-weight:600}
   h1{font-size:26px}
   main{padding:22px 14px 48px}
 }
+
+/* ===== Dégradés & esthétique (monochrome argenté) ===== */
+body{
+  background:
+    radial-gradient(900px 440px at 50% -90px, rgba(255,255,255,.10), transparent 62%),
+    radial-gradient(760px 420px at 88% 6%, rgba(255,255,255,.055), transparent 60%),
+    radial-gradient(700px 500px at 8% 30%, rgba(255,255,255,.04), transparent 60%),
+    linear-gradient(180deg,#0d0f13,#0a0b0d);
+  background-color:var(--bg);
+}
+::selection{background:#fff;color:#0c0e11}
+html{scrollbar-color:#39404b #0c0e11}
+.topbar{background:rgba(12,14,17,.85);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.logo-mark{background:linear-gradient(145deg,#ffffff,#98a2b3);box-shadow:0 2px 12px rgba(255,255,255,.28)}
+.hero h1 .green,.reward{background:linear-gradient(92deg,#ffffff 10%,#9aa7ba 90%);-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent}
+.stat b.green{background:linear-gradient(92deg,#fff,#aeb8c6);-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent}
+.btn{background:linear-gradient(180deg,#ffffff,#c7d0de);border-color:transparent;box-shadow:0 4px 16px rgba(255,255,255,.14),inset 0 1px 0 rgba(255,255,255,.65);transition:transform .15s,box-shadow .15s,background .15s}
+.btn:hover{background:linear-gradient(180deg,#ffffff,#dde4ef);transform:translateY(-1px);box-shadow:0 8px 22px rgba(255,255,255,.18)}
+.btn:active{transform:translateY(0) scale(.98)}
+.btn.ghost{background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.02));border-color:var(--line2);box-shadow:none}
+.btn.ghost:hover{background:linear-gradient(180deg,rgba(255,255,255,.13),rgba(255,255,255,.04));box-shadow:none}
+.btn.gold{background:linear-gradient(180deg,#fff,#c7d0de);border-color:transparent;color:var(--accent_txt);box-shadow:0 4px 16px rgba(255,255,255,.16)}
+.card{background:linear-gradient(180deg,#171b21,#12151a);transition:border-color .15s,transform .15s,box-shadow .15s}
+.card:hover{border-color:#39404b}
+.mission-card:hover{transform:translateY(-2px);box-shadow:0 12px 28px rgba(0,0,0,.45)}
+.palier-card{border:1px solid transparent;background:linear-gradient(180deg,#171b21,#12151a) padding-box,linear-gradient(120deg,rgba(255,255,255,.55),rgba(255,255,255,.08) 45%,rgba(255,255,255,.4)) border-box}
+.pod.first{border-color:transparent;border-top:3px solid transparent;background:linear-gradient(180deg,#1a1e25,#12151a) padding-box,linear-gradient(180deg,#ffffff,rgba(255,255,255,.12)) border-box}
+.pod.first .place{background:linear-gradient(145deg,#ffffff,#9aa3b2);border-color:transparent}
+.progress>i{background:linear-gradient(90deg,#8b95a5,#ffffff);box-shadow:0 0 10px rgba(255,255,255,.35)}
+.tabs .tab.active{background:linear-gradient(180deg,#ffffff,#d7dde6)}
+.balance-pill{background:linear-gradient(180deg,#242a34,#191e27)}
+input:focus,select:focus,textarea:focus{box-shadow:0 0 0 3px rgba(255,255,255,.18)}
+#toast{background:linear-gradient(180deg,#ffffff,#dfe4ec);box-shadow:0 10px 30px rgba(0,0,0,.55)}
+.hero{position:relative}
