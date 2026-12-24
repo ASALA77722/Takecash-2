@@ -1,0 +1,11 @@
+{
+  "name": "takecash",
+  "version": "1.0.0",
+  "description": "Takecash — plateforme de récompenses en euros (missions partenaires, classement, portefeuille, retraits)",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": { "node": ">=22" }
+}
