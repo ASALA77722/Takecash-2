@@ -553,10 +553,10 @@ const server = http.createServer(async (req, res) => {
     const rel = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\//, '');
     const file = path.join(PUBLIC_DIR, rel);
     if (file.startsWith(PUBLIC_DIR) && fs.existsSync(file) && fs.statSync(file).isFile()) {
-      res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
       return res.end(fs.readFileSync(file));
     }
-    res.writeHead(200, { 'Content-Type': MIME['.html'] }); res.end(fs.readFileSync(path.join(PUBLIC_DIR, 'index.html')));
+    res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' }); res.end(fs.readFileSync(path.join(PUBLIC_DIR, 'index.html')));
   } catch (e) { console.error(e); sendJson(res, 500, { error: 'Erreur interne.' }); }
 });
 server.listen(PORT, HOST, () => console.log(`[Takecash] http://${HOST}:${PORT} — le premier compte créé devient administrateur.`));
