@@ -167,3 +167,9 @@ html{scrollbar-color:#39404b #0c0e11}
 input:focus,select:focus,textarea:focus{box-shadow:0 0 0 3px rgba(255,255,255,.18)}
 #toast{background:linear-gradient(180deg,#ffffff,#dfe4ec);box-shadow:0 10px 30px rgba(0,0,0,.55)}
 .hero{position:relative}
+
+/* Logo : billet incliné + wordmark en capitales */
+.logo{font-weight:800;text-transform:uppercase;letter-spacing:.01em;font-size:20px;gap:11px}
+.logo-svg{width:40px;height:40px;flex:none;filter:drop-shadow(0 4px 14px rgba(255,255,255,.20));transition:transform .2s}
+.logo:hover .logo-svg{transform:rotate(-5deg) scale(1.07)}
+.logo .green{background:linear-gradient(92deg,#ffffff 15%,#8b95a5 95%);-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent}
