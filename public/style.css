@@ -291,3 +291,14 @@ input,select,textarea{transition:border-color .15s,box-shadow .15s}
 }
 .page-wipe.cover{transform:translate(-50%,-50%) scale(1)}
 .page-wipe.out{transform:translate(-50%,-50%) scale(.18);opacity:0}
+
+/* Adoucissement : plus de blanc agressif, uniquement des gris argentés doux */
+.page-wipe{background:radial-gradient(circle at 38% 34%,#454f5f 0%,#2b323d 58%,#161a20 100%);box-shadow:0 0 44px rgba(148,163,184,.20)}
+.btn{background:linear-gradient(180deg,#e6ebf2 0%,#b3becd 55%,#8b97aa 100%);border-color:rgba(230,235,242,.5);box-shadow:0 10px 24px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.55),inset 0 -3px 0 rgba(15,23,42,.28)}
+.btn:hover{background:linear-gradient(180deg,#eef1f6 0%,#c3cddb 55%,#9aa7ba 100%);box-shadow:0 16px 34px rgba(0,0,0,.60),0 3px 8px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.6),inset 0 -3px 0 rgba(15,23,42,.24)}
+.btn.gold{background:linear-gradient(180deg,#e6ebf2 0%,#b3becd 55%,#8b97aa 100%);border-color:rgba(230,235,242,.5)}
+.tabs .tab.active{background:linear-gradient(180deg,#e6ebf2,#b9c3d2)}
+#toast{background:linear-gradient(180deg,#dde3ec,#aeb8c6)}
+.pod.first .place{background:linear-gradient(145deg,#e6ebf2,#9aa3b2)}
+.progress>i{background:linear-gradient(90deg,#7d8aa0,#dbe2ec,#7d8aa0)}
+.logo-svg stop:first-child{stop-color:#e8ecf2}
