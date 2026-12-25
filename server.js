@@ -1,4 +1,4 @@
-/* Takecash — serveur (Node >=22, zéro dépendance, SQLite intégré via node:sqlite)
+/* RavenCash — serveur (Node >=22, zéro dépendance, SQLite intégré via node:sqlite)
    Architecture modulaire : chaque fournisseur publicitaire = 1 ligne `providers`
    + un secret HMAC pour son postback. Ajouter un fournisseur = l'insérer en base
    (ou via l'admin) et activer son module — aucun rebuild du site. */
@@ -166,7 +166,7 @@ async function sendMailSMTP(to, subject, text) {
     if (secure) await new Promise((res, rej) => { sock.once('secureConnect', res); sock.once('error', rej); });
     else await new Promise((res, rej) => { sock.once('connect', res); sock.once('error', rej); });
     await ask(null, 220);
-    let r = await ask('EHLO takecash.local', 250);
+    let r = await ask('EHLO ravencash.local', 250);
     const caps = r.lines.join(' ');
     if (!secure && /STARTTLS/i.test(caps)) {
       await ask('STARTTLS', 220);
@@ -174,7 +174,7 @@ async function sendMailSMTP(to, subject, text) {
       const tsock = tls.connect({ socket: sock, servername: host });
       await new Promise((res, rej) => { tsock.once('secureConnect', res); tsock.once('error', rej); });
       sock = tsock; rd = smtpReader(sock);
-      r = await ask('EHLO takecash.local', 250);
+      r = await ask('EHLO ravencash.local', 250);
     }
     if (process.env.SMTP_USER) {
       await ask('AUTH LOGIN', 334);
@@ -193,7 +193,7 @@ async function sendMailSMTP(to, subject, text) {
 }
 async function sendMail(to, subject, text) {
   if (process.env.MAIL_WEBHOOK_URL) {
-    const r = await fetch(process.env.MAIL_WEBHOOK_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15000), body: JSON.stringify({ from: process.env.MAIL_FROM || 'no-reply@takecash', to, subject, text }) });
+    const r = await fetch(process.env.MAIL_WEBHOOK_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15000), body: JSON.stringify({ from: process.env.MAIL_FROM || 'no-reply@ravencash', to, subject, text }) });
     if (!r.ok) throw new Error('Relais email HTTP ' + r.status);
     return true;
   }
@@ -263,7 +263,7 @@ function validateConversion(conv, revenueCents) {
   revenueCents = Math.max(0, Math.round(+revenueCents || 0));
   const treasury = parseInt(getSetting('treasury_cents', '0'), 10);
   if (treasury < conv.reward_cents) {
-    db.prepare("UPDATE conversions SET status='pending', note='Trésorerie insuffisante : crédit différé (protection Takecash)' WHERE id=?").run(conv.id);
+    db.prepare("UPDATE conversions SET status='pending', note='Trésorerie insuffisante : crédit différé (protection RavenCash)' WHERE id=?").run(conv.id);
     notify(conv.user_id, 'Récompense en attente', 'Votre mission est validée mais son crédit est différé par protection de trésorerie.');
     return { ok: false, reason: 'treasury' };
   }
@@ -309,8 +309,8 @@ function seed() {
   const hasAdmin = db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin'").get().c > 0;
   if (!hasAdmin && process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
     db.prepare('INSERT INTO users(email,password_hash,name,dob,role,email_verified,created_at) VALUES(?,?,?,?,?,1,?)')
-      .run(process.env.ADMIN_EMAIL.toLowerCase(), hashPw(process.env.ADMIN_PASSWORD), process.env.ADMIN_NAME || 'Administrateur Takecash', process.env.ADMIN_DOB || '', 'admin', now());
-    console.log('[Takecash] Administrateur créé depuis ADMIN_EMAIL / ADMIN_PASSWORD.');
+      .run(process.env.ADMIN_EMAIL.toLowerCase(), hashPw(process.env.ADMIN_PASSWORD), process.env.ADMIN_NAME || 'Administrateur RavenCash', process.env.ADMIN_DOB || '', 'admin', now());
+    console.log('[RavenCash] Administrateur créé depuis ADMIN_EMAIL / ADMIN_PASSWORD.');
   }
   // Sinon : le premier compte inscrit deviendra automatiquement administrateur (voir /register).
 }
@@ -399,7 +399,7 @@ function makeSession(res, userId, req) {
 }
 function clearSessionCookie(res, req) { res.setHeader('Set-Cookie', sessionCookie(req, '', 0)); }
 /* Empreinte factice pour égaliser le temps de réponse quand l'email n'existe pas. */
-const DUMMY_HASH = hashPw('takecash-temps-constant');
+const DUMMY_HASH = hashPw('ravencash-temps-constant');
 const pubUser = (u) => u && ({ id: u.id, email: u.email, name: u.name, dob: u.dob, age: Math.max(0, ageOf(u.dob)), role: u.role, status: u.status, email_verified: !!u.email_verified,
   balance_cents: u.balance_cents, pending_cents: u.pending_cents, total_earned_cents: u.total_earned_cents, bonus_total_cents: u.bonus_total_cents, flagged: u.flagged,
   referral_code: u.referral_code || '', referred_by: u.referred_by || 0 });
@@ -506,7 +506,7 @@ async function api(req, res, url) {
     if (!body.accept_terms) return sj(400, { error: 'Vous devez accepter les conditions d\u2019utilisation.' });
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return sj(400, { error: 'Adresse email invalide.' });
     if (password.length < 8) return sj(400, { error: 'Mot de passe : 8 caractères minimum.' });
-    if (ageOf(dob) < 18) return sj(400, { error: 'Takecash est réservé aux personnes de 18 ans et plus (conditions des partenaires).' });
+    if (ageOf(dob) < 18) return sj(400, { error: 'RavenCash est réservé aux personnes de 18 ans et plus (conditions des partenaires).' });
     if (db.prepare('SELECT id FROM users WHERE email=?').get(email)) return sj(409, { error: 'Un compte existe déjà avec cet email.' });
     const sameIp = db.prepare('SELECT COUNT(*) c FROM users WHERE signup_ip=?').get(ip).c;
     const sameDevice = device_id ? db.prepare('SELECT COUNT(*) c FROM users WHERE device_id=?').get(device_id).c : 0;
@@ -520,11 +520,11 @@ async function api(req, res, url) {
     const id = db.prepare('INSERT INTO users(email,password_hash,name,dob,role,verify_token,signup_ip,device_id,flagged,referral_code,referred_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
       .run(email, hashPw(password), name || 'Utilisateur', dob, role, sha(token), ip, device_id, flagged, refCode, parrainRow ? parrainRow.id : 0, now()).lastInsertRowid;
     const sessionToken = makeSession(res, id, req);
-    notify(id, 'Bienvenue sur Takecash', 'Vérifiez votre email pour activer les récompenses.');
+    notify(id, 'Bienvenue sur RavenCash', 'Vérifiez votre email pour activer les récompenses.');
     let mailSent = false;
-    try { mailSent = await sendMail(email, 'Vérifiez votre email Takecash',
-      'Bonjour,\r\n\r\nConfirmez votre adresse email pour activer les récompenses Takecash :\r\n' + APP_BASE + '/#/verify/' + token + '\r\n\r\nSi vous n\u2019êtes pas à l\u2019origine de cette inscription, ignorez cet email.'); }
-    catch (e) { console.error('[Takecash] Échec envoi email de vérification:', e.message); }
+    try { mailSent = await sendMail(email, 'Vérifiez votre email RavenCash',
+      'Bonjour,\r\n\r\nConfirmez votre adresse email pour activer les récompenses RavenCash :\r\n' + APP_BASE + '/#/verify/' + token + '\r\n\r\nSi vous n\u2019êtes pas à l\u2019origine de cette inscription, ignorez cet email.'); }
+    catch (e) { console.error('[RavenCash] Échec envoi email de vérification:', e.message); }
     return sj(201, { ok: true, token: sessionToken, mail_sent: mailSent, flagged: !!flagged, is_first_admin: isFirst, user: pubUser(db.prepare('SELECT * FROM users WHERE id=?').get(id)),
       message: isFirst ? 'Compte administrateur créé Vous êtes connecté.' : mailSent ? 'Compte créé Un email de vérification vient de vous être envoyé.' : 'Compte créé Vous êtes connecté, bienvenue !' });
   }
@@ -540,9 +540,9 @@ async function api(req, res, url) {
     if (u) {
       const t = uid(20);
       db.prepare('UPDATE users SET reset_token=?, reset_expires=? WHERE id=?').run(sha(t), now() + 3600e3, u.id);
-      try { await sendMail(u.email, 'Réinitialisation de votre mot de passe Takecash',
-        'Bonjour,\r\n\r\nRéinitialisez votre mot de passe Takecash (lien valable 1 heure) :\r\n' + APP_BASE + '/#/reset/' + t + '\r\n\r\nSi vous n\u2019êtes pas à l\u2019origine de cette demande, ignorez cet email.'); }
-      catch (e) { console.error('[Takecash] Échec envoi email de réinitialisation:', e.message); }
+      try { await sendMail(u.email, 'Réinitialisation de votre mot de passe RavenCash',
+        'Bonjour,\r\n\r\nRéinitialisez votre mot de passe RavenCash (lien valable 1 heure) :\r\n' + APP_BASE + '/#/reset/' + t + '\r\n\r\nSi vous n\u2019êtes pas à l\u2019origine de cette demande, ignorez cet email.'); }
+      catch (e) { console.error('[RavenCash] Échec envoi email de réinitialisation:', e.message); }
     }
     return sj(200, { ok: true, message: 'Si un compte correspond à cet email, un lien de réinitialisation vient d’y être envoyé (vérifiez aussi vos courriers indésirables).' });
   }
@@ -768,7 +768,7 @@ async function api(req, res, url) {
     }
     if (P === '/api/admin/providers' && M === 'GET') return sj(200, { items: db.prepare('SELECT * FROM providers ORDER BY id').all() });
     if (P === '/api/admin/providers' && M === 'POST') {
-      if (!body.requires_cash_rewards) return sj(400, { error: 'Fournisseur refusé : Takecash n\u2019intègre que des partenaires autorisant explicitement les récompenses en argent réel.' });
+      if (!body.requires_cash_rewards) return sj(400, { error: 'Fournisseur refusé : RavenCash n\u2019intègre que des partenaires autorisant explicitement les récompenses en argent réel.' });
       const slug = str(body.slug, 64).trim().toLowerCase();
       if (!/^[a-z0-9][a-z0-9_-]{1,62}$/.test(slug)) return sj(400, { error: 'Slug invalide : lettres minuscules, chiffres, - et _ uniquement (2 à 63 caractères).' });
       if (db.prepare('SELECT id FROM providers WHERE slug=?').get(slug)) return sj(409, { error: 'Un fournisseur avec ce slug existe déjà.' });
@@ -1008,7 +1008,7 @@ async function postback(req, res, slug) {
 setInterval(() => {
   try {
     for (const p of db.prepare("SELECT * FROM providers WHERE integration_type='api' AND enabled=1 AND api_url<>''").all())
-      syncProviderOffers(p).catch(e => console.error('[Takecash] Synchro ' + p.slug + ':', e.message));
+      syncProviderOffers(p).catch(e => console.error('[RavenCash] Synchro ' + p.slug + ':', e.message));
   } catch {}
 }, 20 * 60 * 1000);
 
@@ -1018,7 +1018,7 @@ const server = http.createServer(async (req, res) => {
   let url;
   try { url = new URL(req.url, 'http://localhost'); } catch { return sendJson(res, 400, { error: 'Requête invalide.' }, req); }
   try {
-    if (url.pathname === '/health') return sendJson(res, 200, { ok: true, app: 'Takecash' }, req);
+    if (url.pathname === '/health') return sendJson(res, 200, { ok: true, app: 'RavenCash' }, req);
     if (url.pathname.startsWith('/api/postback/')) return postback(req, res, decodeURIComponent(url.pathname.split('/')[3] || ''));
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
     if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { error: 'Méthode non autorisée.' }, req);
@@ -1039,14 +1039,14 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) sendJson(res, 500, { error: 'Erreur interne.' }, req);
   }
 });
-server.on('error', (e) => { console.error('[Takecash] Erreur serveur:', e.message); process.exitCode = 1; });
-server.listen(PORT, HOST, () => console.log(`[Takecash] http://${HOST}:${PORT} — le premier compte créé devient administrateur.`));
+server.on('error', (e) => { console.error('[RavenCash] Erreur serveur:', e.message); process.exitCode = 1; });
+server.listen(PORT, HOST, () => console.log(`[RavenCash] http://${HOST}:${PORT} — le premier compte créé devient administrateur.`));
 /* Arrêt propre (déploiement/redémarrage sans corruption de la base) */
 let shuttingDown = false;
 for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, () => {
     if (shuttingDown) return; shuttingDown = true;
-    console.log('[Takecash] Arrêt en cours (' + sig + ')…');
+    console.log('[RavenCash] Arrêt en cours (' + sig + ')…');
     server.close(() => { try { db.close(); } catch {} process.exit(0); });
     setTimeout(() => process.exit(0), 5000).unref();
   });

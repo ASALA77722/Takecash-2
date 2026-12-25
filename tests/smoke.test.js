@@ -1,5 +1,5 @@
 'use strict';
-/* Tests de publication Takecash : serveur réel sur base temporaire, aucun cookie
+/* Tests de publication RavenCash : serveur réel sur base temporaire, aucun cookie
    (jeton Bearer uniquement, comme sur mobile dans une iframe). */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -12,7 +12,7 @@ const { spawn } = require('node:child_process');
 const ROOT = path.join(__dirname, '..');
 
 async function startServer(port, extraEnv = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'takecash-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravencash-test-'));
   const dbPath = path.join(dir, 'test.db');
   const env = { ...process.env, PORT: String(port), DATABASE_PATH: dbPath, APP_URL: `http://127.0.0.1:${port}` };
   for (const k of ['ADMIN_EMAIL', 'ADMIN_PASSWORD', 'ADMIN_NAME', 'ADMIN_DOB', 'SMTP_HOST', 'MAIL_WEBHOOK_URL', 'TRUST_PROXY']) delete env[k];
@@ -220,10 +220,10 @@ test('parcours complet de publication', async () => {
     // 12) Coordonnées légales : validées et publiées via /api/public
     r = await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { legal_email: 'pas-un-email' } });
     assert.equal(r.status, 400);
-    r = await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { legal_editor: 'Takecash Test', legal_email: 'contact@test.fr' } });
+    r = await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { legal_editor: 'RavenCash Test', legal_email: 'contact@test.fr' } });
     assert.equal(r.status, 200);
     r = await req(base, '/api/public');
-    assert.equal(r.body.settings.legal_editor, 'Takecash Test');
+    assert.equal(r.body.settings.legal_editor, 'RavenCash Test');
     assert.equal(r.body.settings.legal_email, 'contact@test.fr');
   } finally {
     proc.kill();
@@ -240,7 +240,7 @@ test('headers de sécurité et fichiers statiques', async () => {
     const csp = r.headers.get('content-security-policy') || '';
     assert.ok(csp.includes("script-src 'self'"), csp);
     assert.ok(csp.includes('frame-src'), 'le mur d’offres partenaire doit rester intégrable');
-    assert.ok(html.includes('Takecash'));
+    assert.ok(html.includes('RavenCash'));
     r = await fetch(base + '/%2e%2e/server.js');
     const t = await r.text();
     assert.ok(!t.includes('DatabaseSync'), 'aucune traversée vers le code serveur');

@@ -198,9 +198,9 @@ async function vCollective(){
 }
 function legalPages(){
  const pages = {
- mentions:['Mentions légales',`<p><strong>Éditeur :</strong> Takecash, exploitée par l'administrateur du site. Les coordonnées de l'éditeur et de l'hébergeur doivent être publiées ici avant toute exploitation commerciale.</p><p>Takecash ne présente que des missions de partenaires réellement intégrés par l'administrateur. Aucune récompense n'est créditée sans validation vérifiée du partenaire, et aucun paiement n'est promis sans couverture de trésorerie.</p>`],
- confidentialite:['Politique de confidentialité',`<p>Takecash collecte uniquement les données nécessaires au fonctionnement du service : email, pseudonyme, date de naissance (vérification de l'âge 18+), historique des missions et des transactions.</p><p>Les mots de passe sont stockés hachés (scrypt). Les données ne sont jamais vendues. Conformément au RGPD, vous disposez d'un droit d'accès, de rectification et de suppression : export de vos données et suppression du compte sont disponibles en libre-service depuis votre profil, et l'assistance peut aussi traiter vos demandes.</p>`],
- cgu:[`Conditions d'utilisation`, `<p><strong>1. Accès :</strong> Takecash est réservé aux personnes âgées de 18 ans et plus. Un seul compte par personne est autorisé ; les comptes multiples frauduleux peuvent être suspendus.</p><p><strong>2. Missions :</strong> l'utilisateur réalise une mission proposée par un partenaire. La récompense n'est due qu'après validation vérifiée auprès du fournisseur. Aucune récompense n'est créditée sur la seule déclaration de l'utilisateur, et les doubles crédits sont impossibles (identifiant externe unique).</p><p><strong>3. Revenus et trésorerie :</strong> les partenaires versent leurs revenus publicitaires à Takecash, qui paie les utilisateurs. Un crédit peut être différé si la trésorerie est temporairement insuffisante — il reste dû.</p><p><strong>4. Classement :</strong> gratuit, sans mise ni paiement. Les bonus du podium sont supplémentaires et n'affectent pas les récompenses de missions.</p><p><strong>5. Retraits :</strong> seuil minimum et moyens de paiement affichés dans le portefeuille. Takecash se réserve le droit de vérifier l'identité et de refuser les demandes frauduleuses (montant recrédité en cas de refus).</p><p><strong>6. Paiements :</strong> les retraits sont exécutés par l'exploitant (PayPal ou virement) après vérification de la demande, puis marqués comme payés dans l'historique de l'utilisateur.</p>`],
+ mentions:['Mentions légales',`<p><strong>Éditeur :</strong> RavenCash, exploitée par l'administrateur du site. Les coordonnées de l'éditeur et de l'hébergeur doivent être publiées ici avant toute exploitation commerciale.</p><p>RavenCash ne présente que des missions de partenaires réellement intégrés par l'administrateur. Aucune récompense n'est créditée sans validation vérifiée du partenaire, et aucun paiement n'est promis sans couverture de trésorerie.</p>`],
+ confidentialite:['Politique de confidentialité',`<p>RavenCash collecte uniquement les données nécessaires au fonctionnement du service : email, pseudonyme, date de naissance (vérification de l'âge 18+), historique des missions et des transactions.</p><p>Les mots de passe sont stockés hachés (scrypt). Les données ne sont jamais vendues. Conformément au RGPD, vous disposez d'un droit d'accès, de rectification et de suppression : export de vos données et suppression du compte sont disponibles en libre-service depuis votre profil, et l'assistance peut aussi traiter vos demandes.</p>`],
+ cgu:[`Conditions d'utilisation`, `<p><strong>1. Accès :</strong> RavenCash est réservé aux personnes âgées de 18 ans et plus. Un seul compte par personne est autorisé ; les comptes multiples frauduleux peuvent être suspendus.</p><p><strong>2. Missions :</strong> l'utilisateur réalise une mission proposée par un partenaire. La récompense n'est due qu'après validation vérifiée auprès du fournisseur. Aucune récompense n'est créditée sur la seule déclaration de l'utilisateur, et les doubles crédits sont impossibles (identifiant externe unique).</p><p><strong>3. Revenus et trésorerie :</strong> les partenaires versent leurs revenus publicitaires à RavenCash, qui paie les utilisateurs. Un crédit peut être différé si la trésorerie est temporairement insuffisante — il reste dû.</p><p><strong>4. Classement :</strong> gratuit, sans mise ni paiement. Les bonus du podium sont supplémentaires et n'affectent pas les récompenses de missions.</p><p><strong>5. Retraits :</strong> seuil minimum et moyens de paiement affichés dans le portefeuille. RavenCash se réserve le droit de vérifier l'identité et de refuser les demandes frauduleuses (montant recrédité en cas de refus).</p><p><strong>6. Paiements :</strong> les retraits sont exécutés par l'exploitant (PayPal ou virement) après vérification de la demande, puis marqués comme payés dans l'historique de l'utilisateur.</p>`],
  };
  return pages;
 }
@@ -209,7 +209,7 @@ async function vLegal(key){
  if (key === 'mentions'){
    let st = {}; try { st = (await getPublic()).settings || {}; } catch {}
    const line = (label, val) => `<p><strong>${label} :</strong> ${val && String(val).trim() ? esc(val) : '<span class="muted">(coordonnées à publier par l\u2019exploitant dans Administration → Paramètres avant ouverture commerciale)</span>'}</p>`;
-   $('#app').innerHTML = `<h1>${p[0]}</h1><div class="card" style="line-height:1.65">${line('Éditeur', st.legal_editor)}${line('Adresse', st.legal_address)}${line('Contact', st.legal_email)}${line('Hébergeur', st.legal_host)}<p>Takecash ne présente que des missions de partenaires réellement intégrés par l'administrateur. Aucune récompense n'est créditée sans validation vérifiée du partenaire, et aucun paiement n'est promis sans couverture de trésorerie.</p></div>`;
+   $('#app').innerHTML = `<h1>${p[0]}</h1><div class="card" style="line-height:1.65">${line('Éditeur', st.legal_editor)}${line('Adresse', st.legal_address)}${line('Contact', st.legal_email)}${line('Hébergeur', st.legal_host)}<p>RavenCash ne présente que des missions de partenaires réellement intégrés par l'administrateur. Aucune récompense n'est créditée sans validation vérifiée du partenaire, et aucun paiement n'est promis sans couverture de trésorerie.</p></div>`;
    return;
  }
  let extra = '';
@@ -378,7 +378,7 @@ function vProfile(){
  }).catch(()=>{ const box = $('#ref-body'); if (box) box.innerHTML = '<p class="muted small">Parrainage indisponible pour le moment.</p>'; });
  $('#btn-export').onclick = async()=>{ try{ const d = await api('/api/account/export');
    const blob = new Blob([JSON.stringify(d, null, 2)], {type:'application/json'});
-   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'takecash-mes-donnees.json'; a.click(); URL.revokeObjectURL(a.href);
+   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'ravencash-mes-donnees.json'; a.click(); URL.revokeObjectURL(a.href);
    toast('Vos données ont été téléchargées'); }catch(e){ toast(e.message); } };
  $('#f-delete').onsubmit = async e=>{ e.preventDefault();
    if (!confirm('Supprimer définitivement votre compte et vos données personnelles ?')) return;
@@ -412,7 +412,7 @@ async function vAdmin(){
  if (!d.missions_count && d.providers_count) steps.push(`<div class="card stat"><span>Étape 2</span><h3>Créez une mission</h3><p class="muted">Titre, récompense en €, conditions affichées à l'utilisateur.</p><button class="btn sm" data-goto="missions">Créer</button></div>`);
  if (!d.treasury_cents) steps.push(`<div class="card stat"><span>Étape 3</span><h3>Ajoutez votre trésorerie</h3><p class="muted">Montant réel que vous gardez pour payer les gains (Paramètres). Aucun gain ne sera promis au-delà.</p><button class="btn sm" data-goto="settings">Configurer</button></div>`);
  bodyHtml = (steps.length?`<div class="grid g3" style="margin-bottom:16px">${steps.join('')}</div>`:'') + `<div class="grid g4">
- <div class="card stat"><span>Trésorerie Takecash</span><b class="green">${eur(d.treasury_cents)}</b></div>
+ <div class="card stat"><span>Trésorerie RavenCash</span><b class="green">${eur(d.treasury_cents)}</b></div>
  <div class="card stat"><span>Revenus partenaires encaissés</span><b>${eur(d.revenue_cents)}</b></div>
  <div class="card stat"><span>Récompenses versées</span><b>${eur(d.rewards_cents)}</b></div>
  <div class="card stat"><span>Marge réelle</span><b style="color:${d.margin_cents>=0?'var(--green)':'var(--red)'}">${eur(d.margin_cents)}</b></div>
@@ -431,7 +431,7 @@ async function vAdmin(){
  } else if (tab==='wallet'){
         const [u,t] = await Promise.all([api('/api/admin/users'), api('/api/admin/wallet-transfers')]);
         bodyHtml = `<div class="grid g2"><form class="card" id="f-transfer"><h3>Envoyer de l'argent à un utilisateur</h3>
-        <p class="muted small">Le montant est prélevé de la trésorerie Takecash (Paramètres) et crédité sur le portefeuille de la personne. Elle pourra le retirer dès le seuil minimum atteint, depuis son espace Portefeuille.</p>
+        <p class="muted small">Le montant est prélevé de la trésorerie RavenCash (Paramètres) et crédité sur le portefeuille de la personne. Elle pourra le retirer dès le seuil minimum atteint, depuis son espace Portefeuille.</p>
         <label>Utilisateur<select name="user_id">${u.items.map(x=>`<option value="${x.id}">${esc(x.name)} (${esc(x.email)}) — solde ${eur(x.balance_cents)}</option>`).join('')}</select></label>
         <label>Montant (€)<input name="amount" type="number" step="0.01" min="0.01" required></label>
         <label>Motif (visible par l'utilisateur)<input name="note" maxlength="120" placeholder="Ex. Bonus bienvenue, remboursement…"></label>
@@ -443,7 +443,7 @@ async function vAdmin(){
       } else if (tab==='providers'){
         const [p,c] = await Promise.all([api('/api/admin/providers'), api('/api/admin/categories')]);
         const typeLabel = x => x.integration_type==='offerwall' ? 'Mur d\u2019offres' : x.integration_type==='api' ? 'API synchronisée' : x.validation_mode==='manuel' ? 'Missions (validation manuelle)' : 'Missions (postback)';
-        bodyHtml = `<div class="grid g2"><div class="card"><h3>Fournisseurs publicitaires</h3><p class="muted small">Takecash accueille tous les types de partenaires (uniquement s\u2019ils autorisent explicitement les récompenses en argent réel) :<br>
+        bodyHtml = `<div class="grid g2"><div class="card"><h3>Fournisseurs publicitaires</h3><p class="muted small">RavenCash accueille tous les types de partenaires (uniquement s\u2019ils autorisent explicitement les récompenses en argent réel) :<br>
         \u2022 <strong>Missions + postback automatique</strong> : le réseau confirme chaque conversion (HMAC, token secret ou IP autorisées).<br>
         \u2022 <strong>Missions + manuel</strong> : vous vérifiez puis validez dans « Conversions ».<br>
         \u2022 <strong>Mur d\u2019offres</strong> : leur page d\u2019offres s\u2019affiche intégrée dans Missions (URL avec <code>{user_id}</code>), les gains reviennent par postback.<br>
@@ -478,7 +478,7 @@ async function vAdmin(){
  <label>Conditions affichées à l'utilisateur<input name="conditions"></label><label>Lien partenaire (macros acceptées : {user_id} {click_id})<input name="external_url" placeholder="https://partenaire.example/?uid={user_id}&click={click_id}"></label><button class="btn sm">Créer la mission</button></form></div>`;
  } else if (tab==='conversions'){
  const d = await api('/api/admin/conversions');
- bodyHtml = `<div class="card" style="overflow-x:auto"><h3>Conversions (validées, en attente, annulées)</h3><table><tr><th>#</th><th>Utilisateur</th><th>Mission</th><th>Fournisseur</th><th>Récompense</th><th>Revenu Takecash</th><th>Statut</th><th>Actions</th></tr>
+ bodyHtml = `<div class="card" style="overflow-x:auto"><h3>Conversions (validées, en attente, annulées)</h3><table><tr><th>#</th><th>Utilisateur</th><th>Mission</th><th>Fournisseur</th><th>Récompense</th><th>Revenu RavenCash</th><th>Statut</th><th>Actions</th></tr>
  ${d.items.map(x=>`<tr><td>${x.id}</td><td class="small">${esc(x.email)}</td><td>${esc(x.title)}</td><td>${esc(x.provider_name)}</td><td>${eur(x.reward_cents)}</td><td>${eur(x.revenue_cents)}</td><td>${esc(x.status)}${x.note?`<br><span class="small muted">${esc(x.note)}</span>`:''}</td>
  <td>${x.status==='pending'?`<button class="btn sm" data-cv="${x.id}" data-a="validate">Valider</button> `:''}${x.status==='validated'?`<button class="btn sm danger" data-cv="${x.id}" data-a="reverse">Annuler (reverser)</button>`:''}</td></tr>`).join('')}</table></div>`;
  } else if (tab==='withdrawals'){
@@ -511,7 +511,7 @@ async function vAdmin(){
  <div class="rowflex"><button class="btn sm" type="button" id="btn-coll-fund">Financer le budget (séquestrer)</button><button class="btn sm gold" type="button" id="btn-coll-dist">Distribuer les prix du collectif</button></div>
  <div id="coll-result"></div>
  <h4>⚖️ Mentions légales (obligatoires)</h4>
- <label>Éditeur (nom ou raison sociale)<input name="legal_editor" maxlength="200" value="${esc(r.legal_editor||'')}" placeholder="Ex. Takecash — exploitant (votre nom/raison sociale)"></label>
+ <label>Éditeur (nom ou raison sociale)<input name="legal_editor" maxlength="200" value="${esc(r.legal_editor||'')}" placeholder="Ex. RavenCash — exploitant (votre nom/raison sociale)"></label>
  <label>Adresse de l'éditeur<input name="legal_address" maxlength="500" value="${esc(r.legal_address||'')}" placeholder="Adresse complète"></label>
  <label>Email de contact public<input name="legal_email" type="email" maxlength="254" value="${esc(r.legal_email||'')}" placeholder="contact@votredomaine.fr"></label>
  <label>Hébergeur (nom + adresse)<input name="legal_host" maxlength="500" value="${esc(r.legal_host||'')}" placeholder="Ex. Hébergeur SAS, adresse…"></label>

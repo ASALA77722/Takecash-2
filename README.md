@@ -1,4 +1,4 @@
-# Takecash 💶
+# RavenCash 💶
 
 Plateforme de récompenses en euros : les utilisateurs gagnent des euros en réalisant des missions
 proposées par des partenaires publicitaires (vidéos, sondages, jeux & applications, visites de sites,
@@ -61,8 +61,8 @@ Avant d'ouvrir le site au public, vérifiez chaque point :
    paiement tant que vos contrats partenaires et moyens de retrait ne sont pas validés.
 7. **Tests** : lancez `npm test` (parcours complet sur base temporaire) avant chaque déploiement.
 
-Déploiement Docker : `docker build -t takecash .` puis
-`docker run -p 3000:3000 -v takecash-data:/app/data -e APP_URL=https://votredomaine.fr -e TRUST_PROXY=1 takecash`.
+Déploiement Docker : `docker build -t ravencash .` puis
+`docker run -p 3000:3000 -v ravencash-data:/app/data -e APP_URL=https://votredomaine.fr -e TRUST_PROXY=1 ravencash`.
 
 ## Intégrer n'importe quel fournisseur
 

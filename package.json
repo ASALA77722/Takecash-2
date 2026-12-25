@@ -1,7 +1,7 @@
 {
-  "name": "takecash",
+  "name": "ravencash",
   "version": "1.0.0",
-  "description": "Takecash — plateforme de récompenses en euros (missions partenaires, classement, portefeuille, retraits)",
+  "description": "RavenCash — plateforme de récompenses en euros (missions partenaires, classement, portefeuille, retraits)",
   "type": "commonjs",
   "scripts": {
     "start": "node server.js",
