@@ -620,32 +620,46 @@ async function route(){
 const burgerBtn = $('#burger');
 burgerBtn.onclick = ()=>{ const open = $('#mainnav').classList.toggle('open'); burgerBtn.setAttribute('aria-expanded', open ? 'true' : 'false'); };
 document.addEventListener('click', e=>{ if (e.target.closest('#mainnav a')){ $('#mainnav').classList.remove('open'); burgerBtn.setAttribute('aria-expanded','false'); } });
-/* Corbeau volant : à chaque changement de page, UN AUTRE corbeau entre de
-   l'extérieur de l'écran, traverse en battant des ailes et ressort de l'autre
-   côté. Le corbeau du logo, lui, ne bouge jamais. */
-const RAVEN_FLY_SVG = `<svg viewBox="0 0 96 64" width="126" height="84" aria-hidden="true"><g transform="translate(-2,-2)" fill="#aeb8c6" opacity=".45"><path d="M40 34 L14 44 L24 40 L18 52 L42 42 Z"/><ellipse cx="52" cy="35" rx="16" ry="9" transform="rotate(-8 52 35)"/><circle cx="66" cy="29" r="7"/><polygon points="72,26.5 85,32 72,36"/></g><path class="wing-back" d="M50 30 C40 12 26 4 10 6 C22 16 36 26 48 34 Z" fill="#1b2027" stroke="#8b95a5" stroke-opacity=".55" stroke-width=".8"/><g fill="#05070a"><path d="M40 34 L14 44 L24 40 L18 52 L42 42 Z"/><ellipse cx="52" cy="35" rx="16" ry="9" transform="rotate(-8 52 35)"/><circle cx="66" cy="29" r="7"/><polygon points="72,26.5 85,32 72,36"/></g><path class="wing-front" d="M52 33 C44 14 30 5 14 4 C26 15 40 26 50 37 Z" fill="#0a0d11" stroke="#9aa5b5" stroke-opacity=".65" stroke-width=".8"/><circle cx="68.5" cy="27.8" r="1.5" fill="#dfe5ee"/></svg>`;
+/* Têtes de corbeau : à chaque changement de page, deux têtes sortent vite
+   des bords de l'écran, regardent autour (comme pour vérifier), puis repartent.
+   Le corbeau du logo, lui, ne bouge jamais. */
+const RAVEN_HEAD_PATH = "M4 100 L16 64 C10 48 14 32 28 22 C40 13 58 10 71 16 C80 20 85 27 87 35 L124 47 L87 51 C86 57 82 61 78 64 L86 71 L71 73 L78 81 L60 80 C52 88 40 95 26 100 Z";
+const RAVEN_HEAD_SVG = `<svg viewBox="0 0 140 100" aria-hidden="true"><path d="${RAVEN_HEAD_PATH}" fill="#aeb8c6" opacity=".5" transform="translate(-2.5,-2.5)"/><path d="${RAVEN_HEAD_PATH}" fill="#05070a"/><path d="M87 47 L118 48" stroke="#39424e" stroke-width="1.6"/><circle cx="91" cy="41" r="1.5" fill="#39424e"/><path d="M58 26 L77 30" stroke="#c7cfdb" stroke-width="2.6" stroke-linecap="round" opacity=".9"/><circle cx="68" cy="35" r="4.2" fill="#e8edf3"/><circle cx="69.6" cy="35.4" r="1.9" fill="#05070a"/><circle cx="70.4" cy="34.2" r=".7" fill="#fff"/><path d="M27 41 C36 45 41 53 43 63 M36 30 C44 36 48 44 50 54 M62 66 C66 70 70 72 74 73" stroke="#232a33" stroke-width="2" fill="none" stroke-linecap="round"/></svg>`;
 function reducedMotion(){ return window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
-function flyRaven(){
+function peekRavens(){
   if (reducedMotion()) return;
-  document.querySelectorAll('.raven-fly').forEach(x => x.remove());
-  const el = document.createElement('div');
-  el.className = 'raven-fly'; el.setAttribute('aria-hidden', 'true');
-  el.innerHTML = RAVEN_FLY_SVG;
-  document.body.appendChild(el);
-  const W = window.innerWidth, H = window.innerHeight;
-  const T = (x, y, rot, scale) => `translate(${x}px, ${y}px) rotate(${rot}deg) scale(${scale}) scaleX(-1)`;
-  const frames = [
-    { transform: T(W + 70, H * 0.30, 6, 1.25), offset: 0 },
-    { transform: T(W * 0.74, H * 0.13, -6, 1.35), offset: 0.22 },
-    { transform: T(W * 0.48, H * 0.28, 4, 1.3), offset: 0.48 },
-    { transform: T(W * 0.22, H * 0.12, -8, 1.25), offset: 0.74 },
-    { transform: T(-190, H * 0.26, 6, 1.25), offset: 1 },
+  document.querySelectorAll('.raven-peek').forEach(x => x.remove());
+  const mk = side => {
+    const el = document.createElement('div');
+    el.className = 'raven-peek ' + side;
+    el.setAttribute('aria-hidden', 'true');
+    el.innerHTML = RAVEN_HEAD_SVG;
+    document.body.appendChild(el);
+    return el;
+  };
+  const left = mk('left'), right = mk('right');
+  // gauche : sort de la gauche, regarde en haut puis en bas ; droite : inverse
+  const framesL = [
+    { transform: 'translateX(-118%) translateY(8px) rotate(-6deg)',  offset: 0 },
+    { transform: 'translateX(-30%) translateY(0) rotate(0deg)',      offset: 0.26 },
+    { transform: 'translateX(-25%) translateY(-6px) rotate(-9deg)',  offset: 0.41 },
+    { transform: 'translateX(-22%) translateY(6px) rotate(9deg)',    offset: 0.57 },
+    { transform: 'translateX(-29%) translateY(-2px) rotate(-3deg)',  offset: 0.71 },
+    { transform: 'translateX(-118%) translateY(6px) rotate(5deg)',   offset: 1 },
+  ];
+  const framesR = [
+    { transform: 'translateX(118%) translateY(8px) rotate(6deg)',   offset: 0 },
+    { transform: 'translateX(30%) translateY(0) rotate(0deg)',       offset: 0.26 },
+    { transform: 'translateX(25%) translateY(-6px) rotate(9deg)',    offset: 0.41 },
+    { transform: 'translateX(22%) translateY(6px) rotate(-9deg)',    offset: 0.57 },
+    { transform: 'translateX(29%) translateY(-2px) rotate(3deg)',    offset: 0.71 },
+    { transform: 'translateX(118%) translateY(6px) rotate(-5deg)',   offset: 1 },
   ];
   try {
-    const anim = el.animate(frames, { duration: 1150, easing: 'cubic-bezier(.45,.02,.35,1)', fill: 'forwards' });
-    anim.onfinish = () => el.remove();
-  } catch { setTimeout(() => el.remove(), 1150); }
-  setTimeout(() => { if (el.isConnected) el.remove(); }, 1500);
+    left.animate(framesL,  { duration: 900, easing: 'cubic-bezier(.34,1.25,.5,1)', fill: 'forwards' });
+    right.animate(framesR, { duration: 900, easing: 'cubic-bezier(.34,1.25,.5,1)', fill: 'forwards' });
+  } catch {}
+  setTimeout(() => document.querySelectorAll('.raven-peek').forEach(x => x.remove()), 1000);
 }
 
 /* Transition de page depuis le bouton : un cercle lumineux part du point de clic,
@@ -669,7 +683,7 @@ document.addEventListener('click', (e) => {
   document.body.appendChild(wipe);
   void wipe.offsetWidth; // force le rendu avant l'animation
   wipe.classList.add('cover');
-  flyRaven();
+  peekRavens();
   setTimeout(() => {
     location.hash = target; // change la page sous le cercle plein écran (le hashchange déclenche route())
     setTimeout(() => {

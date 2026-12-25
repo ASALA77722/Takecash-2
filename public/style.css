@@ -347,11 +347,13 @@ nav#mainnav a.btn:hover{color:#0c0e11}
 .hero-emojis span:nth-child(5){animation-delay:1.6s}
 .cat-title{margin-top:36px}
 
-/* Corbeau volant : battements d'ailes pendant la transition de page */
-.raven-fly{position:fixed;left:0;top:0;z-index:10000;pointer-events:none;filter:drop-shadow(0 8px 14px rgba(0,0,0,.5));will-change:transform}
-.raven-fly .wing-front{transform-box:view-box;transform-origin:52px 35px;animation:ravenFlap .26s ease-in-out infinite alternate}
-.raven-fly .wing-back{transform-box:view-box;transform-origin:50px 32px;animation:ravenFlap .26s ease-in-out infinite alternate-reverse}
-@keyframes ravenFlap{from{transform:rotate(16deg)}to{transform:rotate(-24deg)}}
+/* Têtes de corbeau qui guettent aux bords de l'écran (vue de profil, bec vers le centre) */
+.raven-peek{position:fixed;top:36%;z-index:10000;width:138px;line-height:0;pointer-events:none;filter:drop-shadow(0 10px 18px rgba(0,0,0,.55));will-change:transform}
+.raven-peek.left{left:0;transform-origin:88% 45%}
+.raven-peek.right{right:0;transform-origin:12% 45%}
+.raven-peek svg{width:100%;height:auto;display:block}
+.raven-peek.right svg{transform:scaleX(-1)}
+@media (max-width:760px){.raven-peek{width:102px;top:33%}}
 .raven-logo{filter:drop-shadow(0 4px 14px rgba(255,255,255,.20))}
 
 /* RavenCash v2 : corbeau sombre et dominant, emojis adoucis, blancs assombris */
