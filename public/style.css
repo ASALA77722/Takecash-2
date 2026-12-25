@@ -346,3 +346,10 @@ nav#mainnav a.btn:hover{color:#0c0e11}
 .hero-emojis span:nth-child(4){animation-delay:1.2s}
 .hero-emojis span:nth-child(5){animation-delay:1.6s}
 .cat-title{margin-top:36px}
+
+/* Corbeau volant : battements d'ailes pendant la transition de page */
+.raven-fly{position:fixed;left:0;top:0;z-index:10000;pointer-events:none;filter:drop-shadow(0 8px 14px rgba(0,0,0,.5));will-change:transform}
+.raven-fly .wing-front{transform-box:view-box;transform-origin:52px 35px;animation:ravenFlap .26s ease-in-out infinite alternate}
+.raven-fly .wing-back{transform-box:view-box;transform-origin:50px 32px;animation:ravenFlap .26s ease-in-out infinite alternate-reverse}
+@keyframes ravenFlap{from{transform:rotate(16deg)}to{transform:rotate(-24deg)}}
+.raven-logo{filter:drop-shadow(0 4px 14px rgba(255,255,255,.20))}

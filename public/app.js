@@ -4,7 +4,7 @@ const eur = c => ((c||0)/100).toFixed(2).replace('.',',') + ' €';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtPts = n => (n||0).toLocaleString('fr-FR');
 const dateFR = t => t ? new Date(+t).toLocaleDateString('fr-FR', {day:'2-digit',month:'short',year:'numeric'}) : '—';
-let ME = null, PUB = null, SETTINGS = {}, pageTimer = null;
+let ME = null, PUB = null, SETTINGS = {}, pageTimer = null, routeSeen = false;
 async function api(path, opts={}) {
  const r = await fetch(path, { credentials: 'include', headers: {'Content-Type':'application/json', ...(localStorage.getItem('tc_token')?{Authorization:'Bearer '+localStorage.getItem('tc_token')}:{}), ...(opts.method==='POST'?{'X-Takecash':'1'}:{})}, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
  const d = await r.json().catch(()=>({}));
@@ -591,6 +591,8 @@ function bindAdminActions(redraw, gotoTab){ document.querySelectorAll('[data-got
 /* ---------- Routeur ---------- */
 async function route(){
  if (pageTimer) { clearInterval(pageTimer); pageTimer = null; }
+ const isFirstRoute = !routeSeen; routeSeen = true;
+ if (!isFirstRoute) hopRaven();
  const h = (location.hash || '#/').replace(/^#\//,'').split('?')[0];
  window.scrollTo(0,0);
  try{
@@ -620,6 +622,52 @@ async function route(){
 const burgerBtn = $('#burger');
 burgerBtn.onclick = ()=>{ const open = $('#mainnav').classList.toggle('open'); burgerBtn.setAttribute('aria-expanded', open ? 'true' : 'false'); };
 document.addEventListener('click', e=>{ if (e.target.closest('#mainnav a')){ $('#mainnav').classList.remove('open'); burgerBtn.setAttribute('aria-expanded','false'); } });
+/* Corbeau volant : à chaque changement de page, le corbeau du logo saute,
+   vole à travers l'écran (ailes qui battent) et revient se poser sur le logo. */
+const RAVEN_FLY_SVG = `<svg viewBox="0 0 96 64" width="92" height="62" aria-hidden="true"><g fill="#14181e"><path class="wing-back" d="M50 30 C40 12 26 4 10 6 C22 16 36 26 48 34 Z" fill="#2c333e"/><path d="M40 34 L14 44 L24 40 L18 52 L42 42 Z"/><ellipse cx="52" cy="35" rx="16" ry="9" transform="rotate(-8 52 35)"/><circle cx="66" cy="29" r="7"/><polygon points="72,26.5 85,32 72,36"/></g><path class="wing-front" d="M52 33 C44 14 30 5 14 4 C26 15 40 26 50 37 Z" fill="#101318"/><circle cx="68.5" cy="27.8" r="1.5" fill="#e8ecf2"/></svg>`;
+function reducedMotion(){ return window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
+function flyRaven(){
+  if (reducedMotion()) return;
+  const logo = document.querySelector('.raven-logo');
+  if (!logo) return;
+  document.querySelectorAll('.raven-fly').forEach(x => x.remove());
+  const r = logo.getBoundingClientRect();
+  const el = document.createElement('div');
+  el.className = 'raven-fly'; el.setAttribute('aria-hidden', 'true');
+  el.innerHTML = RAVEN_FLY_SVG;
+  document.body.appendChild(el);
+  const sx = r.left + r.width / 2 - 46, sy = r.top + r.height / 2 - 31;
+  const W = window.innerWidth, H = window.innerHeight;
+  const T = (x, y, rot, scale, flip) => `translate(${x}px, ${y}px) rotate(${rot}deg) scale(${scale})${flip ? ' scaleX(-1)' : ''}`;
+  const frames = [
+    { transform: T(sx, sy, 0, 1, false), offset: 0 },
+    { transform: T(sx + 54, sy - 52, -14, 1.05, false), offset: 0.12 },
+    { transform: T(W * 0.58, H * 0.14, 4, 1.2, false), offset: 0.38 },
+    { transform: T(W * 0.78, H * 0.32, 10, 1.14, true), offset: 0.58 },
+    { transform: T(sx + 170, sy - 34, -6, 1.05, true), offset: 0.78 },
+    { transform: T(sx + 28, sy - 14, 3, 1, true), offset: 0.92 },
+    { transform: T(sx, sy, 0, 1, false), offset: 1 },
+  ];
+  try {
+    const anim = el.animate(frames, { duration: 1150, easing: 'cubic-bezier(.45,.02,.35,1)', fill: 'forwards' });
+    anim.onfinish = () => el.remove();
+  } catch { setTimeout(() => el.remove(), 1150); }
+  setTimeout(() => { if (el.isConnected) el.remove(); }, 1500);
+}
+function hopRaven(){
+  if (reducedMotion() || document.querySelector('.page-wipe')) return;
+  const logo = document.querySelector('.raven-logo');
+  if (!logo) return;
+  try {
+    logo.animate([
+      { transform: 'translateY(0) rotate(0deg)' },
+      { transform: 'translateY(-16px) rotate(-7deg)', offset: 0.35 },
+      { transform: 'translateY(-5px) rotate(5deg)', offset: 0.65 },
+      { transform: 'translateY(0) rotate(0deg)' },
+    ], { duration: 460, easing: 'ease-out' });
+  } catch {}
+}
+
 /* Transition de page depuis le bouton : un cercle lumineux part du point de clic,
    grandit jusqu'à couvrir l'écran, la page change dessous, puis le cercle se
    rétracte vers le point de clic en révélant la nouvelle page. */
@@ -641,6 +689,7 @@ document.addEventListener('click', (e) => {
   document.body.appendChild(wipe);
   void wipe.offsetWidth; // force le rendu avant l'animation
   wipe.classList.add('cover');
+  flyRaven();
   setTimeout(() => {
     location.hash = target; // change la page sous le cercle plein écran (le hashchange déclenche route())
     setTimeout(() => {
