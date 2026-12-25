@@ -353,3 +353,14 @@ nav#mainnav a.btn:hover{color:#0c0e11}
 .raven-fly .wing-back{transform-box:view-box;transform-origin:50px 32px;animation:ravenFlap .26s ease-in-out infinite alternate-reverse}
 @keyframes ravenFlap{from{transform:rotate(16deg)}to{transform:rotate(-24deg)}}
 .raven-logo{filter:drop-shadow(0 4px 14px rgba(255,255,255,.20))}
+
+/* RavenCash v2 : corbeau sombre et dominant, emojis adoucis, blancs assombris */
+.raven-logo{width:58px;height:44px;filter:drop-shadow(0 6px 18px rgba(0,0,0,.65)) drop-shadow(0 0 12px rgba(170,182,200,.16))}
+@media (max-width:760px){ .raven-logo{width:46px;height:35px} }
+.big-emoji,.hero-emojis span{filter:brightness(.8) saturate(.62) contrast(1.08)}
+.hero-emojis{opacity:.85}
+.btn{background:linear-gradient(180deg,#d3dae4 0%,#9fabbb 55%,#75839a 100%)}
+.btn:hover{background:linear-gradient(180deg,#e0e6ef 0%,#b3bfcf 55%,#8796ab 100%)}
+.btn.gold{background:linear-gradient(180deg,#d3dae4 0%,#9fabbb 55%,#75839a 100%)}
+#toast{background:linear-gradient(180deg,#c6cedb,#939eae)}
+.logo .green{background:linear-gradient(92deg,#d9e0ea 15%,#8793a5 95%);-webkit-background-clip:text;background-clip:text}

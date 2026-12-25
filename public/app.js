@@ -4,7 +4,7 @@ const eur = c => ((c||0)/100).toFixed(2).replace('.',',') + ' €';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtPts = n => (n||0).toLocaleString('fr-FR');
 const dateFR = t => t ? new Date(+t).toLocaleDateString('fr-FR', {day:'2-digit',month:'short',year:'numeric'}) : '—';
-let ME = null, PUB = null, SETTINGS = {}, pageTimer = null, routeSeen = false;
+let ME = null, PUB = null, SETTINGS = {}, pageTimer = null;
 async function api(path, opts={}) {
  const r = await fetch(path, { credentials: 'include', headers: {'Content-Type':'application/json', ...(localStorage.getItem('tc_token')?{Authorization:'Bearer '+localStorage.getItem('tc_token')}:{}), ...(opts.method==='POST'?{'X-Takecash':'1'}:{})}, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
  const d = await r.json().catch(()=>({}));
@@ -147,7 +147,7 @@ async function vLeaderboard(){
  </div>
  <div class="alert">👥 <strong>Défi collectif :</strong> débloquelez ensemble les 1 000 prix du <a href="#/collectif"><strong>classement collectif</strong></a> →</div>
  ${podium.length>=3?`<div class="podium">${podium.map(p=>`<div class="pod ${p.rank===1?'first':''}"><div class="place">${medalEmoji(p.rank)||medal(p)}</div><strong>${esc(p.name)}</strong><br><span class="pts">${p.points} pts</span><br><span class="muted small">Bonus : ${eur(bonuses[p.rank-1])}</span></div>`).join('')}</div>`:''}
- <div class="card"><table><tr><th>#</th><th>👤 Joueur</th><th>⭐ Points</th><th>💶 Gains</th></tr>
+ <div class="card"><table><tr><th>#</th><th>Joueur</th><th>Points</th><th>Gains</th></tr>
  ${d.rows.slice(0,20).map(r=>`<tr ${ME&&r.user_id===ME.id?'style="background:#14251a"':''}><td>${medalEmoji(r.rank)} ${r.rank}</td><td>${esc(r.name)}${ME&&r.user_id===ME.id?' (vous)':''}</td><td><strong>${r.points}</strong></td><td>${eur(r.earned_cents)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">⏳ Aucune mission validée pour le moment…</td></tr>'}
  </table></div>
  ${d.mine?`<p class="center" style="margin-top:16px">📍 Ta position : <strong>#${d.mine.rank}</strong> — ⭐ ${d.mine.points} pts</p>`:`<p class="center muted">👋 Connecte-toi pour voir ta position.</p>`}`;
@@ -179,7 +179,7 @@ async function vCollective(){
  <h2>⭐ Points → euros (référence)</h2>
  <div class="card rowflex" style="justify-content:space-between;flex-wrap:wrap;gap:10px">${convRef.map(x=>`<span>${fmtPts(x[0])} points = <strong>${x[1]}</strong></span>`).join('')}</div>
  <p class="small muted">⚠️ Référence de calcul, pas une garantie de revenus. Tes gains de missions restent dus à 100 %.</p>
- ${c.unlocked ? `<h2>🔓 Classement débloqué — top 1 000</h2><div class="card" style="overflow-x:auto;max-height:560px;overflow-y:auto"><table><tr><th>#</th><th>👤 Joueur</th><th>⭐ Points</th><th>🎁 Prix</th></tr>
+ ${c.unlocked ? `<h2>🔓 Classement débloqué — top 1 000</h2><div class="card" style="overflow-x:auto;max-height:560px;overflow-y:auto"><table><tr><th>#</th><th>Joueur</th><th>Points</th><th>Prix</th></tr>
  ${c.rows.map(r=>`<tr ${ME&&r.user_id===ME.id?'style="background:#14251a"':''}><td>${r.rank}</td><td>${esc(r.name)}${ME&&r.user_id===ME.id?' (vous)':''}</td><td><strong>${fmtPts(r.points)}</strong></td><td><strong>${eur(r.reward_cents)}</strong></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Aucune participation pour le moment.</td></tr>'}</table></div>`
  : `<div class="alert" style="margin-top:20px">🔒 <strong>Classement verrouillé</strong> — il s'ouvrira ici à ${fmtPts(c.goal_points)} pts${c.funded ? '' : ' + budget financé'}. Continue tes missions pour grimper ! 🚀</div>`}
  <p class="center" style="margin-top:18px"><a class="btn" href="#/missions">🚀 Gagner des points</a></p>`;
@@ -282,14 +282,14 @@ async function vDashboard(){
  const recent = w.transactions.slice(0,5);
  $('#app').innerHTML = `<h1>👋 Salut ${esc(ME.name.split(' ')[0])} !</h1>${verifyBanner()}
  <div class="grid g4">
- <div class="card stat"><span>💰 Solde</span><b class="green" id="dash-balance">${eur(w.user.balance_cents)}</b></div>
- <div class="card stat"><span>⏳ En attente</span><b>${eur(w.user.pending_cents)}</b></div>
- <div class="card stat"><span>💵 Gains totaux</span><b>${eur(w.user.total_earned_cents)}</b></div>
- <div class="card stat"><span>🏆 Classement</span><b>${mine?'#'+mine.rank:'—'}</b><span class="muted">${mine?'⭐ '+mine.points+' pts':'🚀 Lance ta 1re mission !'}</span></div>
+ <div class="card stat"><span>Solde</span><b class="green" id="dash-balance">${eur(w.user.balance_cents)}</b></div>
+ <div class="card stat"><span>En attente</span><b>${eur(w.user.pending_cents)}</b></div>
+ <div class="card stat"><span>Gains totaux</span><b>${eur(w.user.total_earned_cents)}</b></div>
+ <div class="card stat"><span>Classement</span><b>${mine?'#'+mine.rank:'—'}</b><span class="muted">${mine?'⭐ '+mine.points+' pts':'🚀 Lance ta 1re mission !'}</span></div>
  </div>
  ${palierBar(w.palier)}
  <div class="card" style="margin-top:16px"><div class="rowflex" style="justify-content:space-between"><div><strong>${canWithdraw?'✅ Retrait débloqué !':'🎯 Retrait à '+eur(min)}</strong><div class="muted small">${eur(w.user.balance_cents)} / ${eur(min)} — ${w.settings.withdraw_methods.join(' · ')}</div></div>
- <a class="btn ${canWithdraw?'':'ghost'}" href="#/portefeuille">${canWithdraw?'💸 Retirer':'👛 Portefeuille'}</a></div>
+ <a class="btn ${canWithdraw?'':'ghost'}" href="#/portefeuille">${canWithdraw?'💸 Retirer':'Portefeuille'}</a></div>
  <div class="progress" style="margin-top:12px"><i style="width:${Math.min(100, w.user.balance_cents/min*100)}%"></i></div></div>
  <div class="grid g2" style="margin-top:16px">
  <div class="card"><div class="big-emoji">🎁</div><h3>Missions</h3><p class="muted">jusqu'à ${eur(Math.max(0,...(await getPublic()).categories.flatMap(c=>c.missions).map(m=>m.reward_cents)))} / mission</p><a class="btn" href="#/missions">🚀 C'est parti !</a></div>
@@ -309,10 +309,10 @@ async function vWallet(isHistory){
  const kindLabel = k => ({mission:'Mission',bonus:'Bonus classement',collective_bonus:'Prix classement collectif',palier:'Palier',admin_credit:'Envoi admin',admin_debit:'Retrait admin',referral_filleul:'Parrainage — bienvenue',referral_parrain:'Parrainage',withdrawal_hold:'Retrait (en attente)',withdrawal_refund:'Retrait refusé',withdrawal_paid:'Retrait payé',reversal:'Annulation'}[k]||k);
  $('#app').innerHTML = `<h1>${isHistory?'🧾 Historique':'💰 Portefeuille'}</h1>${verifyBanner()}
  <div class="grid g4">
- <div class="card stat"><span>💰 Disponible</span><b class="green" id="wallet-balance">${eur(w.user.balance_cents)}</b></div>
- <div class="card stat"><span>⏳ En attente</span><b>${eur(w.user.pending_cents)}</b></div>
- <div class="card stat"><span>💵 Gains totaux</span><b>${eur(w.user.total_earned_cents)}</b></div>
- <div class="card stat"><span>🎁 Bonus</span><b>${eur(w.user.bonus_total_cents)}</b></div>
+ <div class="card stat"><span>Disponible</span><b class="green" id="wallet-balance">${eur(w.user.balance_cents)}</b></div>
+ <div class="card stat"><span>En attente</span><b>${eur(w.user.pending_cents)}</b></div>
+ <div class="card stat"><span>Gains totaux</span><b>${eur(w.user.total_earned_cents)}</b></div>
+ <div class="card stat"><span>Bonus</span><b>${eur(w.user.bonus_total_cents)}</b></div>
  </div>
  ${!isHistory?`<div class="grid g2" style="margin-top:16px">
  <form class="card" id="f-withdraw"><h3>💸 Retrait</h3>
@@ -390,7 +390,7 @@ function vProfile(){
 async function vSupport(){
  $('#app').innerHTML = `<h1>💬 Assistance</h1>
  <div class="grid g2"><div class="card"><h3>❓ Questions fréquentes</h3>
- ${[['⏳ Mission « en attente » ?','Le partenaire valide en quelques minutes ou heures — ton statut se met à jour tout seul ✅'],['💸 Quand retirer ?','Dès que ton solde atteint le seuil dans ton portefeuille 💰'],['❌ Mission annulée','Le partenaire a refusé (doublon, fraude…) : le montant est retiré, visible dans ton historique 🧾']].map(f=>`<details class="faq"><summary>${f[0]}</summary><p class="muted">${f[1]}</p></details>`).join('')}</div>
+ ${[['Mission « en attente » ?','Le partenaire valide en quelques minutes ou heures — ton statut se met à jour tout seul ✅'],['Quand retirer ?','Dès que ton solde atteint le seuil dans ton portefeuille 💰'],['Mission annulée','Le partenaire a refusé (doublon, fraude…) : le montant est retiré, visible dans ton historique 🧾']].map(f=>`<details class="faq"><summary>${f[0]}</summary><p class="muted">${f[1]}</p></details>`).join('')}</div>
  <form class="card" id="f-support"><h3>✉️ Écris-nous</h3>
  ${ME?`<label>Sujet<input name="subject" required maxlength="120" placeholder="Objet de votre demande"></label><label>Message<textarea name="message" rows="6" required maxlength="2000" placeholder="Décrivez votre problème…"></textarea></label><button class="btn">✉️ Envoyer</button><div id="s-result"></div>`
  :`<p class="muted">👋 Connecte-toi pour nous écrire.</p><a class="btn" href="#/connexion">👋 Connexion</a>`}</form></div>`;
@@ -531,7 +531,7 @@ async function vAdmin(){
  };
  $('#app').innerHTML = `<h1>🛠️ Administration</h1>
  <div class="admin-grid"><div class="admin-menu">
- ${[['overview','📊 Aperçu'],['users','👥 Utilisateurs'],['wallet','👛 Portefeuilles'],['providers','🏢 Fournisseurs'],['missions','🎯 Missions'],['conversions','🔄 Conversions'],['withdrawals','💸 Retraits'],['settings','⚙️ Paramètres'],['audit','📜 Journal']].map(t=>`<button data-tab="${t[0]}" class="${tab===t[0]?'active':''}">${t[1]}</button>`).join('')}
+ ${[['overview','Aperçu'],['users','Utilisateurs'],['wallet','Portefeuilles'],['providers','Fournisseurs'],['missions','Missions'],['conversions','Conversions'],['withdrawals','Retraits'],['settings','Paramètres'],['audit','Journal']].map(t=>`<button data-tab="${t[0]}" class="${tab===t[0]?'active':''}">${t[1]}</button>`).join('')}
  </div><div id="admin-body"><p class="muted">Chargement…</p></div></div>`;
  document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{ tab=b.dataset.tab; sessionStorage.setItem('tc_admin_tab',tab); document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('active',x===b)); draw(); });
  draw();
@@ -591,8 +591,6 @@ function bindAdminActions(redraw, gotoTab){ document.querySelectorAll('[data-got
 /* ---------- Routeur ---------- */
 async function route(){
  if (pageTimer) { clearInterval(pageTimer); pageTimer = null; }
- const isFirstRoute = !routeSeen; routeSeen = true;
- if (!isFirstRoute) hopRaven();
  const h = (location.hash || '#/').replace(/^#\//,'').split('?')[0];
  window.scrollTo(0,0);
  try{
@@ -622,50 +620,32 @@ async function route(){
 const burgerBtn = $('#burger');
 burgerBtn.onclick = ()=>{ const open = $('#mainnav').classList.toggle('open'); burgerBtn.setAttribute('aria-expanded', open ? 'true' : 'false'); };
 document.addEventListener('click', e=>{ if (e.target.closest('#mainnav a')){ $('#mainnav').classList.remove('open'); burgerBtn.setAttribute('aria-expanded','false'); } });
-/* Corbeau volant : à chaque changement de page, le corbeau du logo saute,
-   vole à travers l'écran (ailes qui battent) et revient se poser sur le logo. */
-const RAVEN_FLY_SVG = `<svg viewBox="0 0 96 64" width="92" height="62" aria-hidden="true"><g fill="#14181e"><path class="wing-back" d="M50 30 C40 12 26 4 10 6 C22 16 36 26 48 34 Z" fill="#2c333e"/><path d="M40 34 L14 44 L24 40 L18 52 L42 42 Z"/><ellipse cx="52" cy="35" rx="16" ry="9" transform="rotate(-8 52 35)"/><circle cx="66" cy="29" r="7"/><polygon points="72,26.5 85,32 72,36"/></g><path class="wing-front" d="M52 33 C44 14 30 5 14 4 C26 15 40 26 50 37 Z" fill="#101318"/><circle cx="68.5" cy="27.8" r="1.5" fill="#e8ecf2"/></svg>`;
+/* Corbeau volant : à chaque changement de page, UN AUTRE corbeau entre de
+   l'extérieur de l'écran, traverse en battant des ailes et ressort de l'autre
+   côté. Le corbeau du logo, lui, ne bouge jamais. */
+const RAVEN_FLY_SVG = `<svg viewBox="0 0 96 64" width="126" height="84" aria-hidden="true"><g transform="translate(-2,-2)" fill="#aeb8c6" opacity=".45"><path d="M40 34 L14 44 L24 40 L18 52 L42 42 Z"/><ellipse cx="52" cy="35" rx="16" ry="9" transform="rotate(-8 52 35)"/><circle cx="66" cy="29" r="7"/><polygon points="72,26.5 85,32 72,36"/></g><path class="wing-back" d="M50 30 C40 12 26 4 10 6 C22 16 36 26 48 34 Z" fill="#1b2027" stroke="#8b95a5" stroke-opacity=".55" stroke-width=".8"/><g fill="#05070a"><path d="M40 34 L14 44 L24 40 L18 52 L42 42 Z"/><ellipse cx="52" cy="35" rx="16" ry="9" transform="rotate(-8 52 35)"/><circle cx="66" cy="29" r="7"/><polygon points="72,26.5 85,32 72,36"/></g><path class="wing-front" d="M52 33 C44 14 30 5 14 4 C26 15 40 26 50 37 Z" fill="#0a0d11" stroke="#9aa5b5" stroke-opacity=".65" stroke-width=".8"/><circle cx="68.5" cy="27.8" r="1.5" fill="#dfe5ee"/></svg>`;
 function reducedMotion(){ return window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
 function flyRaven(){
   if (reducedMotion()) return;
-  const logo = document.querySelector('.raven-logo');
-  if (!logo) return;
   document.querySelectorAll('.raven-fly').forEach(x => x.remove());
-  const r = logo.getBoundingClientRect();
   const el = document.createElement('div');
   el.className = 'raven-fly'; el.setAttribute('aria-hidden', 'true');
   el.innerHTML = RAVEN_FLY_SVG;
   document.body.appendChild(el);
-  const sx = r.left + r.width / 2 - 46, sy = r.top + r.height / 2 - 31;
   const W = window.innerWidth, H = window.innerHeight;
-  const T = (x, y, rot, scale, flip) => `translate(${x}px, ${y}px) rotate(${rot}deg) scale(${scale})${flip ? ' scaleX(-1)' : ''}`;
+  const T = (x, y, rot, scale) => `translate(${x}px, ${y}px) rotate(${rot}deg) scale(${scale}) scaleX(-1)`;
   const frames = [
-    { transform: T(sx, sy, 0, 1, false), offset: 0 },
-    { transform: T(sx + 54, sy - 52, -14, 1.05, false), offset: 0.12 },
-    { transform: T(W * 0.58, H * 0.14, 4, 1.2, false), offset: 0.38 },
-    { transform: T(W * 0.78, H * 0.32, 10, 1.14, true), offset: 0.58 },
-    { transform: T(sx + 170, sy - 34, -6, 1.05, true), offset: 0.78 },
-    { transform: T(sx + 28, sy - 14, 3, 1, true), offset: 0.92 },
-    { transform: T(sx, sy, 0, 1, false), offset: 1 },
+    { transform: T(W + 70, H * 0.30, 6, 1.25), offset: 0 },
+    { transform: T(W * 0.74, H * 0.13, -6, 1.35), offset: 0.22 },
+    { transform: T(W * 0.48, H * 0.28, 4, 1.3), offset: 0.48 },
+    { transform: T(W * 0.22, H * 0.12, -8, 1.25), offset: 0.74 },
+    { transform: T(-190, H * 0.26, 6, 1.25), offset: 1 },
   ];
   try {
     const anim = el.animate(frames, { duration: 1150, easing: 'cubic-bezier(.45,.02,.35,1)', fill: 'forwards' });
     anim.onfinish = () => el.remove();
   } catch { setTimeout(() => el.remove(), 1150); }
   setTimeout(() => { if (el.isConnected) el.remove(); }, 1500);
-}
-function hopRaven(){
-  if (reducedMotion() || document.querySelector('.page-wipe')) return;
-  const logo = document.querySelector('.raven-logo');
-  if (!logo) return;
-  try {
-    logo.animate([
-      { transform: 'translateY(0) rotate(0deg)' },
-      { transform: 'translateY(-16px) rotate(-7deg)', offset: 0.35 },
-      { transform: 'translateY(-5px) rotate(5deg)', offset: 0.65 },
-      { transform: 'translateY(0) rotate(0deg)' },
-    ], { duration: 460, easing: 'ease-out' });
-  } catch {}
 }
 
 /* Transition de page depuis le bouton : un cercle lumineux part du point de clic,
