@@ -81,7 +81,6 @@ test('parcours complet de publication', async () => {
     assert.equal(r.status, 400);
     r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'X', email: 'future@test.fr', password: 'password123', dob: '2099-01-01', accept_terms: true } });
     assert.equal(r.status, 400);
-
     // Utilisatrice Alice
     r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Alice', email: 'alice@test.fr', password: 'password123', dob: '1995-05-05', accept_terms: true } });
     assert.equal(r.status, 201);
@@ -261,6 +260,13 @@ test('classement collectif mensuel : objectif, séquestre, déblocage, distribut
     let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Admin Coll', email: 'admin-coll@test.fr', password: 'password123', dob: '1990-01-01', accept_terms: true } });
     assert.equal(r.status, 201);
     const adminTok = r.body.token;
+    // Âge minimum 16 ans : moins de 16 refusé, 17 accepté
+    const yr = new Date().getFullYear();
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Trop Jeune', email: 'trop-jeune@test.fr', password: 'password123', dob: `${yr - 15}-06-15`, accept_terms: true } });
+    assert.equal(r.status, 400, 'moins de 16 ans refusé');
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Dix-Sept', email: 'dix-sept@test.fr', password: 'password123', dob: `${yr - 17}-06-15`, accept_terms: true } });
+    assert.equal(r.status, 201, '17 ans accepté (seuil 16+) : ' + JSON.stringify(r.body));
+
     r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Alice Coll', email: 'alice-coll@test.fr', password: 'password123', dob: '1995-01-01', accept_terms: true } });
     assert.equal(r.status, 201);
     const aliceTok = r.body.token;

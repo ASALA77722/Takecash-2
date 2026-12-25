@@ -506,7 +506,7 @@ async function api(req, res, url) {
     if (!body.accept_terms) return sj(400, { error: 'Vous devez accepter les conditions d\u2019utilisation.' });
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return sj(400, { error: 'Adresse email invalide.' });
     if (password.length < 8) return sj(400, { error: 'Mot de passe : 8 caractères minimum.' });
-    if (ageOf(dob) < 18) return sj(400, { error: 'RavenCash est réservé aux personnes de 18 ans et plus (conditions des partenaires).' });
+    if (ageOf(dob) < 16) return sj(400, { error: 'RavenCash est réservé aux personnes de 16 ans et plus (conditions des partenaires).' });
     if (db.prepare('SELECT id FROM users WHERE email=?').get(email)) return sj(409, { error: 'Un compte existe déjà avec cet email.' });
     const sameIp = db.prepare('SELECT COUNT(*) c FROM users WHERE signup_ip=?').get(ip).c;
     const sameDevice = device_id ? db.prepare('SELECT COUNT(*) c FROM users WHERE device_id=?').get(device_id).c : 0;

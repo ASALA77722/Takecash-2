@@ -128,7 +128,7 @@ Conversion de référence affichée aux utilisateurs : 55 points = 1 €
 ## Sécurité & conformité
 
 - Mots de passe hachés (scrypt), sessions HttpOnly (+ jeton Bearer pour mobile/iframe), CSRF par en-tête, rate-limiting, en-têtes de sécurité (CSP, nosniff…), jetons de vérification/réinitialisation hachés et à usage unique, révocation des sessions après réinitialisation/changement de mot de passe.
-- Âge 18+ vérifié à l'inscription ; vérification email et réinitialisation par liens réels envoyés par email.
+- Âge 16+ vérifié à l'inscription ; vérification email et réinitialisation par liens réels envoyés par email.
 - Anti multi-comptes (signalement IP/appareil répétés), rôles user/admin, journal d'audit admin.
 - Changement de mot de passe connecté (révoque toutes les sessions).
 - Pages légales alimentées depuis Administration → Paramètres (éditeur, adresse, contact, hébergeur).
