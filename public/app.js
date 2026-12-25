@@ -4,7 +4,7 @@ const eur = c => ((c||0)/100).toFixed(2).replace('.',',') + ' €';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtPts = n => (n||0).toLocaleString('fr-FR');
 const dateFR = t => t ? new Date(+t).toLocaleDateString('fr-FR', {day:'2-digit',month:'short',year:'numeric'}) : '—';
-let ME = null, PUB = null, SETTINGS = {};
+let ME = null, PUB = null, SETTINGS = {}, pageTimer = null;
 async function api(path, opts={}) {
  const r = await fetch(path, { credentials: 'include', headers: {'Content-Type':'application/json', ...(localStorage.getItem('tc_token')?{Authorization:'Bearer '+localStorage.getItem('tc_token')}:{}), ...(opts.method==='POST'?{'X-Takecash':'1'}:{})}, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
  const d = await r.json().catch(()=>({}));
@@ -53,6 +53,38 @@ function bindPalier(redraw){
  try{ const r = await api('/api/palier/claim',{method:'POST',body:{}}); toast(r.message); await refreshMe(); if (redraw) redraw(); }
  catch(e){ toast(e.message); b.disabled=false; } };
 }
+const collStatusText = c => !c ? '' : c.unlocked ? 'Classement débloqué — les 1 000 premiers sont récompensés !' : (c.goal_reached ? 'Objectif atteint ! Déblocage dès que le budget de ' + eur(c.budget_cents) + ' est intégralement financé.' : (c.funded ? 'Budget intégralement financé — plus que ' + fmtPts(c.remaining) + ' points pour débloquer le classement !' : 'Le classement se débloquera à ' + fmtPts(c.goal_points) + ' points, une fois le budget de ' + eur(c.budget_cents) + ' intégralement financé.'));
+function collMilestones(c){
+  if (!c) return;
+  const marks = [25, 50, 75, 90, 100].filter(m => c.pct >= m);
+  if (!marks.length) return;
+  const top = marks[marks.length - 1];
+  const shownKey = 'tc_coll_shown_' + c.period_start + '_' + top;
+  const wasShown = sessionStorage.getItem(shownKey);
+  for (const m of marks) sessionStorage.setItem('tc_coll_ms_' + c.period_start + '_' + m, '1');
+  if (wasShown) return;
+  sessionStorage.setItem(shownKey, '1');
+  if (top === 100) toast('Objectif collectif atteint ! ' + (c.unlocked ? 'Le classement est débloqué.' : 'Reste le financement complet du budget pour débloquer le classement.'));
+  else toast('Classement collectif : la communauté a franchi les ' + top + ' % de l’objectif (' + fmtPts(c.points) + ' points).');
+}
+function paintCollective(c){
+  if (!c) return;
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  set('coll-points', fmtPts(c.points));
+  set('coll-pct', c.pct + ' %');
+  set('coll-remaining', fmtPts(c.remaining));
+  set('coll-participants', fmtPts(c.participants));
+  const bar = document.getElementById('coll-bar'); if (bar) bar.style.width = c.pct + '%';
+  set('coll-status', collStatusText(c));
+  collMilestones(c);
+}
+function animateCount(el, to){
+  if (!el) return;
+  const dur = 900, t0 = performance.now();
+  const step = (t) => { const p = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - p, 3);
+    el.textContent = fmtPts(Math.round(to * e)); if (p < 1) requestAnimationFrame(step); };
+  requestAnimationFrame(step);
+}
 async function vHome(){
  const pub = await getPublic();
  const missions = pub.categories.flatMap(c => c.missions).slice(0, 6);
@@ -71,7 +103,21 @@ async function vHome(){
  <div class="card center"><h3>2. Faites une mission</h3><p class="muted">Quelques minutes.</p></div>
  <div class="card center"><h3>3. Retirez vos gains</h3><p class="muted">Dès ${eur(pub.settings.withdraw_min_cents)}.</p></div>
  </div>
+ ${pub.collective ? `<section class="card" style="max-width:760px;margin:22px auto 0;text-align:center">
+ <div class="rowflex" style="justify-content:space-between"><h2 style="margin:0">Classement collectif mensuel</h2><span class="badge gold" id="coll-pct">${pub.collective.pct} %</span></div>
+ <p style="margin:10px 0 4px">La communauté a collecté <strong id="coll-points">${fmtPts(pub.collective.points)}</strong> / ${fmtPts(pub.collective.goal_points)} points.</p>
+ <div class="progress" style="height:16px;margin:10px 0"><i id="coll-bar" style="width:${pub.collective.pct}%"></i></div>
+ <p class="muted" style="margin:0">Plus que <strong id="coll-remaining">${fmtPts(pub.collective.remaining)}</strong> points pour débloquer le classement · <span id="coll-participants">${fmtPts(pub.collective.participants)}</span> participant(s) ce mois-ci</p>
+ <p class="small muted" id="coll-status" style="margin:8px 0 0">${collStatusText(pub.collective)}</p>
+ <p class="small muted" style="margin:6px 0 0">Référence : 55 points = 1 € · 550 000 points = 10 000 € (référence de calcul, pas une garantie de revenus).</p>
+ <p style="margin:12px 0 0"><a class="btn sm" href="#/collectif">Voir le classement collectif</a></p>
+ </section>` : ''}
  ${missions.length ? `<h2 class="center">Missions du moment</h2><div class="grid g3">${missions.map(m=>`<div class="card mission-card"><div><span class="badge">Partenaire · ${esc(m.provider_name)}</span></div><h3>${esc(m.title)}</h3><div class="rowflex" style="justify-content:space-between;margin-top:auto"><span class="reward">${eur(m.reward_cents)}</span><a class="btn sm" href="#/missions">Voir</a></div></div>`).join('')}</div>` : ''}`;
+ if (pub.collective) {
+   animateCount($('#coll-points'), pub.collective.points);
+   collMilestones(pub.collective);
+   pageTimer = setInterval(async()=>{ try { paintCollective(await api('/api/collective')); } catch {} }, 15000);
+ }
 }
 async function vMissions(){
  const pub = await getPublic();
@@ -111,6 +157,7 @@ async function vLeaderboard(){
  $('#app').innerHTML = `<h1>Classement ${type==='weekly'?'hebdomadaire':'mensuel'}</h1>
  <div class="tabs"><button class="tab ${type==='weekly'?'active':''}" data-t="weekly">Cette semaine</button><button class="tab ${type==='monthly'?'active':''}" data-t="monthly">Ce mois-ci</button></div>
  ${palierBar(d.palier)}
+ <div class="alert">Envie d'un défi collectif ? Participez aussi au <a href="#/collectif"><strong>classement collectif mensuel</strong></a> : la communauté y débloque ensemble les 1 000 prix lorsque l'objectif de points du mois est atteint (progression en direct sur la page dédiée).</div>
  <div class="alert"><strong>Règles :</strong> 1 point = 1 centime de récompense de mission validée. Participation <strong>gratuite</strong>, aucune mise requise. Bonus du podium (financés par les revenus publicitaires, versés en plus des récompenses promises) : <strong>1<sup>er</sup> ${eur(bonuses[0])} · 2<sup>e</sup> ${eur(bonuses[1])} · 3<sup>e</sup> ${eur(bonuses[2])}</strong>. Les récompenses de missions validées sont toujours dues intégralement.</div>
  ${podium.length>=3?`<div class="podium">${podium.map(p=>`<div class="pod ${p.rank===1?'first':''}"><div class="place">${medal(p)}</div><strong>${esc(p.name)}</strong><br><span class="pts">${p.points} pts</span><br><span class="muted small">Bonus : ${eur(bonuses[p.rank-1])}</span></div>`).join('')}</div>`:''}
  <div class="card"><table><tr><th>#</th><th>Utilisateur</th><th>Points</th><th>Gains missions</th></tr>
@@ -121,6 +168,46 @@ async function vLeaderboard(){
  bindPalier(()=>draw());
  };
  draw();
+}
+async function vCollective(){
+ const draw = async()=>{
+ const c = await api('/api/collective');
+ const tierLabel = t => t.from === t.to ? (t.from === 1 ? '1er' : t.from + 'e') : t.from + 'e à ' + t.to + 'e';
+ const convRef = [[55,'1 €'],[550,'10 €'],[5500,'100 €'],[55000,'1 000 €'],[550000,'10 000 €']];
+ $('#app').innerHTML = `<h1>Classement collectif mensuel</h1>
+ <p class="muted" style="max-width:720px">Chaque mission validée ajoute ses points au compteur de toute la communauté. À <strong>${fmtPts(c.goal_points)} points</strong> collectés ce mois-ci — et budget de <strong>${eur(c.budget_cents)}</strong> intégralement financé — le classement se débloque et les <strong>1 000 premiers</strong> sont récompensés, en plus de leurs gains de missions. Participation <strong>gratuite</strong>, aucune mise requise.</p>
+ <div class="card" style="text-align:center">
+ <div class="rowflex" style="justify-content:space-between"><span class="muted">Progression collective</span><span class="badge gold" id="coll-pct">${c.pct} %</span></div>
+ <p style="margin:12px 0 4px"><strong id="coll-points" style="font-size:26px">${fmtPts(c.points)}</strong> / ${fmtPts(c.goal_points)} points</p>
+ <div class="progress" style="height:16px;margin:10px 0"><i id="coll-bar" style="width:${c.pct}%"></i></div>
+ <p class="muted" style="margin:0">Plus que <strong id="coll-remaining">${fmtPts(c.remaining)}</strong> points · <span id="coll-participants">${fmtPts(c.participants)}</span> participant(s) ce mois-ci</p>
+ <p class="small" id="coll-status" style="margin:8px 0 0">${collStatusText(c)}</p>
+ ${c.mine ? `<p style="margin:10px 0 0">Votre position actuelle : <strong>#${c.mine.rank}</strong> — ${fmtPts(c.mine.points)} points${c.unlocked ? ` · prix : <strong>${eur(c.mine.reward_cents)}</strong>` : ` · récompense potentielle si déblocage : ${eur(c.mine.reward_cents)}`}</p>` : `<p class="muted small" style="margin:10px 0 0">Validez une première mission ce mois-ci pour apparaître au classement.</p>`}
+ </div>
+ <h2>Récompenses des 1 000 premiers (budget total : ${eur(c.budget_cents)})</h2>
+ <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
+ ${c.tiers.map(t=>`<div class="card center"><div class="muted small">${tierLabel(t)}</div><div style="font-size:24px;font-weight:800">${eur(t.amount_cents)}</div><div class="muted small">${t.from===t.to?'1 gagnant':(t.to-t.from+1)+' gagnants'}</div></div>`).join('')}
+ </div>
+ <p class="small muted">Le budget de ${eur(c.budget_cents)} est séquestré depuis la trésorerie avant toute promesse : ${c.funded ? '<strong style="color:#fff">budget intégralement financé.</strong>' : '<strong>budget pas encore intégralement financé</strong> — les montants ci-dessus sont prévisionnels et ne seront dus que lorsque le budget sera complet.'}</p>
+ <h2>Conversion de référence des points</h2>
+ <div class="card rowflex" style="justify-content:space-between;flex-wrap:wrap;gap:10px">${convRef.map(x=>`<span>${fmtPts(x[0])} points = <strong>${x[1]}</strong></span>`).join('')}</div>
+ <p class="small muted">Référence de calcul uniquement : elle ne constitue pas une garantie de revenus encaissés par Takecash. Seuls les prix du classement ci-dessus, une fois le budget financé et l'objectif atteint, sont dus. Les gains de missions validées restent toujours dus intégralement.</p>
+ ${c.unlocked ? `<h2>Classement débloqué — les 1 000 premiers</h2><div class="card" style="overflow-x:auto;max-height:560px;overflow-y:auto"><table><tr><th>#</th><th>Utilisateur</th><th>Points</th><th>Prix</th></tr>
+ ${c.rows.map(r=>`<tr ${ME&&r.user_id===ME.id?'style="background:#14251a"':''}><td>${r.rank}</td><td>${esc(r.name)}${ME&&r.user_id===ME.id?' (vous)':''}</td><td><strong>${fmtPts(r.points)}</strong></td><td><strong>${eur(r.reward_cents)}</strong></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Aucune participation pour le moment.</td></tr>'}</table></div>`
+ : `<div class="alert" style="margin-top:20px"><strong>Classement verrouillé.</strong> Il s'affichera automatiquement ici à ${fmtPts(c.goal_points)} points collectés${c.funded ? '' : ' et budget de ' + eur(c.budget_cents) + ' intégralement financé'}. Vos points continuent de s'accumuler pour ce mois : faites des missions validées pour grimper avant le déblocage.</div>`}
+ <p class="center" style="margin-top:18px"><a class="btn" href="#/missions">Gagner des points avec les missions</a></p>`;
+ paintCollective(c);
+ return c;
+ };
+ const firstColl = await draw().catch(()=>null);
+ let wasUnlocked = !!(firstColl && firstColl.unlocked);
+ pageTimer = setInterval(async()=>{
+   try {
+     const d = await api('/api/collective');
+     if (d.unlocked && !wasUnlocked) { wasUnlocked = true; draw(); return; }
+     paintCollective(d);
+   } catch {}
+ }, 15000);
 }
 function legalPages(){
  const pages = {
@@ -410,6 +497,12 @@ async function vAdmin(){
  <label>1er<input name="bonus_weekly_1" type="number" step="0.01" min="0" value="${((+r.bonus_weekly_1||0)/100).toFixed(2)}"></label><label>2e<input name="bonus_weekly_2" type="number" step="0.01" min="0" value="${((+r.bonus_weekly_2||0)/100).toFixed(2)}"></label><label>3e<input name="bonus_weekly_3" type="number" step="0.01" min="0" value="${((+r.bonus_weekly_3||0)/100).toFixed(2)}"></label>
  <h4>Bonus mensuel (€)</h4>
  <label>1er<input name="bonus_monthly_1" type="number" step="0.01" min="0" value="${((+r.bonus_monthly_1||0)/100).toFixed(2)}"></label><label>2e<input name="bonus_monthly_2" type="number" step="0.01" min="0" value="${((+r.bonus_monthly_2||0)/100).toFixed(2)}"></label><label>3e<input name="bonus_monthly_3" type="number" step="0.01" min="0" value="${((+r.bonus_monthly_3||0)/100).toFixed(2)}"></label>
+ <h4>Classement collectif mensuel</h4>
+ <p class="small muted">La communauté débloque les 1 000 prix lorsque l'objectif de points du mois est atteint <strong>et</strong> que le budget est intégralement séquestré depuis la trésorerie libre (ci-dessus). Budget séquestré actuellement : <strong>${eur(+r.collective_escrow_cents||0)}</strong>. « Financer » prélève exactement le complément nécessaire, jamais plus que la trésorerie disponible.</p>
+ <label>Objectif collectif (points)<input name="collective_goal_points" type="number" min="0" value="${r.collective_goal_points||550000}"></label>
+ <label>Budget total des 1 000 prix (€)<input name="collective_budget_eur" type="number" step="0.01" min="0" value="${((+r.collective_budget_cents||580000)/100).toFixed(2)}"></label>
+ <div class="rowflex"><button class="btn sm" type="button" id="btn-coll-fund">Financer le budget (séquestrer)</button><button class="btn sm gold" type="button" id="btn-coll-dist">Distribuer les prix du collectif</button></div>
+ <div id="coll-result"></div>
  <h4>Mentions légales (publiées sur le site — obligatoires avant ouverture commerciale)</h4>
  <label>Éditeur (nom ou raison sociale)<input name="legal_editor" maxlength="200" value="${esc(r.legal_editor||'')}" placeholder="Ex. Takecash — exploitant (votre nom/raison sociale)"></label>
  <label>Adresse de l'éditeur<input name="legal_address" maxlength="500" value="${esc(r.legal_address||'')}" placeholder="Adresse complète"></label>
@@ -473,15 +566,22 @@ function bindAdminActions(redraw, gotoTab){ document.querySelectorAll('[data-got
  ['bonus_weekly_1','bonus_weekly_2','bonus_weekly_3','bonus_monthly_1','bonus_monthly_2','bonus_monthly_3'].forEach(k=>body[k]=Math.round((+f.get(k)||0)*100));
  body.withdraw_methods=f.get('withdraw_methods'); body.require_verified=f.get('require_verified')==='on'?'1':'0'; body.palier_reward_cents=Math.round((+f.get('palier_reward_eur')||0)*100);
  body.legal_editor=f.get('legal_editor'); body.legal_address=f.get('legal_address'); body.legal_email=f.get('legal_email'); body.legal_host=f.get('legal_host');
+ body.collective_goal_points=Math.round(+f.get('collective_goal_points')||0);
+ body.collective_budget_cents=Math.round((+f.get('collective_budget_eur')||0)*100);
  try{ await api('/api/admin/settings',{method:'POST',body}); $('#set-result').innerHTML='<div class="alert">Paramètres enregistrés </div>'; }catch(err){toast(err.message)} };
  const bw=$('#btn-bonus-weekly'), bm=$('#btn-bonus-monthly');
  const dist=async(type)=>{ try{ const r=await api('/api/admin/distribute-bonuses',{method:'POST',body:{period_type:type}}); $('#bonus-result').innerHTML=`<div class="alert">${esc(r.message)}</div>`; }catch(e){toast(e.message)} };
  if (bw) bw.onclick=()=>dist('weekly'); if (bm) bm.onclick=()=>dist('monthly');
+ const collAct = async (path2) => { try{ const r=await api(path2,{method:'POST',body:{}}); const el=$('#coll-result'); if(el) el.innerHTML=`<div class="alert">${esc(r.message)}</div>`; setTimeout(()=>redraw(), 400); }catch(e){ const el=$('#coll-result'); if(el) el.innerHTML=`<div class="alert err">${esc(e.message)}</div>`; else toast(e.message); } };
+ const cfb=$('#btn-coll-fund'), cdb=$('#btn-coll-dist');
+ if (cfb) cfb.onclick=()=>collAct('/api/admin/collective/fund');
+ if (cdb) cdb.onclick=()=>collAct('/api/admin/collective/distribute');
  const sup=$('#admin-support'); if (sup) api('/api/admin/support').then(d=>{ sup.innerHTML = d.items.length ? d.items.map(s=>`<div class="notif"><div><strong>${esc(s.subject)}</strong> <span class="small muted">${esc(s.email)} · ${dateFR(s.created_at)}</span><br><span class="muted">${esc(s.message)}</span></div></div>`).join('') : '<p class="muted">Aucun message.</p>'; }).catch(()=>{});
 }
 
 /* ---------- Routeur ---------- */
 async function route(){
+ if (pageTimer) { clearInterval(pageTimer); pageTimer = null; }
  const h = (location.hash || '#/').replace(/^#\//,'').split('?')[0];
  window.scrollTo(0,0);
  try{
@@ -495,6 +595,7 @@ async function route(){
  case 'dashboard': await vDashboard(); break;
  case 'missions': await vMissions(); break;
  case 'classement': await vLeaderboard(); break;
+ case 'collectif': await vCollective(); break;
  case 'portefeuille': await vWallet(false); break;
  case 'historique': await vWallet(true); break;
  case 'profil': vProfile(); break;

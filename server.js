@@ -233,6 +233,17 @@ function validateConversion(conv, revenueCents) {
     .run(conv.reward_cents, conv.reward_cents, conv.user_id);
   ledger(conv.user_id, 'mission', conv.reward_cents, 'Récompense mission validée', 'conv:' + conv.id);
   notify(conv.user_id, 'Récompense créditée', `Vous avez gagné ${eur(conv.reward_cents)} pour votre mission validée.`);
+  try {
+    const goal = Math.max(0, Math.round(+getSetting('collective_goal_points', 550000) || 0));
+    if (goal > 0) {
+      const start = periodStart('monthly');
+      const tot = db.prepare(`SELECT COALESCE(SUM(points),0) p FROM conversions WHERE status='validated' AND validated_at>=?`).get(start).p;
+      if (tot >= goal && tot - (conv.points || 0) < goal) {
+        for (const p of db.prepare(`SELECT DISTINCT user_id FROM conversions WHERE status='validated' AND validated_at>=?`).all(start))
+          notify(p.user_id, 'Objectif collectif atteint !', 'La communauté a atteint l’objectif de points du classement collectif mensuel. Dès que le budget de 5 800 € est intégralement financé, le classement est débloqué.');
+      }
+    }
+  } catch {}
   return { ok: true };
 }
 
@@ -243,7 +254,8 @@ function validateConversion(conv, revenueCents) {
      dans l'environnement et qu'aucun administrateur n'existe encore. */
 function seed() {
   const defaults = { withdraw_min_cents: 500, withdraw_methods: 'PayPal,Virement bancaire', treasury_cents: 0, revenue_total_cents: 0,
-    bonus_weekly_1: 0, bonus_weekly_2: 0, bonus_weekly_3: 0, bonus_monthly_1: 0, bonus_monthly_2: 0, bonus_monthly_3: 0, require_verified: 0, palier_points: 1500000, palier_reward_cents: 0 };
+    bonus_weekly_1: 0, bonus_weekly_2: 0, bonus_weekly_3: 0, bonus_monthly_1: 0, bonus_monthly_2: 0, bonus_monthly_3: 0, require_verified: 0, palier_points: 1500000, palier_reward_cents: 0,
+    collective_goal_points: 550000, collective_budget_cents: 580000, collective_escrow_cents: 0 };
   for (const [k, v] of Object.entries(defaults)) if (getSetting(k, null) === null) setSetting(k, v);
   if (db.prepare('SELECT COUNT(*) c FROM categories').get().c === 0) {
     const cats = [
@@ -372,6 +384,51 @@ function publicSettings() {
     legal_editor: getSetting('legal_editor', ''), legal_address: getSetting('legal_address', ''), legal_email: getSetting('legal_email', ''), legal_host: getSetting('legal_host', '') };
 }
 
+/* ---------------- Classement collectif mensuel ----------------
+   Objectif : 550 000 points collectés par la communauté pendant le mois
+   (somme des points des offres validées). Le classement (1 000 places
+   récompensées, budget 5 800 €) ne se débloque que si l'objectif est atteint
+   ET que le budget est intégralement séquestré depuis la trésorerie.
+   Conversion de référence affichée : 55 points = 1 €. */
+const COLLECTIVE_TIERS = [
+  { from: 1, to: 1, amount_cents: 100000 },
+  { from: 2, to: 10, amount_cents: 10000 },
+  { from: 11, to: 50, amount_cents: 2000 },
+  { from: 51, to: 100, amount_cents: 1000 },
+  { from: 101, to: 500, amount_cents: 400 },
+  { from: 501, to: 1000, amount_cents: 200 },
+];
+const collectiveBudgetTotal = () => COLLECTIVE_TIERS.reduce((t, x) => t + (x.to - x.from + 1) * x.amount_cents, 0);
+function rewardForRank(rank) {
+  for (const t of COLLECTIVE_TIERS) if (rank >= t.from && rank <= t.to) return t.amount_cents;
+  return 0;
+}
+function collectiveInfo(userId) {
+  const goal = Math.max(0, Math.round(+getSetting('collective_goal_points', 550000) || 0));
+  const budget = Math.max(0, Math.round(+getSetting('collective_budget_cents', 580000) || 0));
+  const escrow = Math.max(0, Math.round(+getSetting('collective_escrow_cents', 0) || 0));
+  const start = periodStart('monthly');
+  const agg = db.prepare(`SELECT COALESCE(SUM(points),0) pts, COUNT(DISTINCT user_id) participants FROM conversions
+    WHERE status='validated' AND validated_at>=?`).get(start);
+  const points = agg.pts || 0;
+  const funded = budget > 0 && (escrow >= budget || getSetting('collective_funded_period', '') === String(start));
+  const goalReached = goal > 0 && points >= goal;
+  let rows = [];
+  if (funded && goalReached) {
+    const all = db.prepare(`SELECT u.id, u.name, SUM(c.points) pts FROM conversions c JOIN users u ON u.id=c.user_id
+      WHERE c.status='validated' AND c.validated_at>=? GROUP BY u.id ORDER BY pts DESC, u.id ASC LIMIT 1000`).all(start);
+    rows = all.map((r, i) => ({ rank: i + 1, user_id: r.id, name: r.name, points: r.pts, reward_cents: rewardForRank(i + 1) }));
+  }
+  let mine = null;
+  if (userId) {
+    const m = myLeaderboardRank(userId, 'monthly');
+    if (m) mine = { ...m, reward_cents: rewardForRank(m.rank) };
+  }
+  return { period_start: start, goal_points: goal, points, pct: goal > 0 ? Math.min(100, Math.floor(points / goal * 100)) : 0,
+    remaining: Math.max(0, goal - points), participants: agg.participants || 0, budget_cents: budget,
+    funded, goal_reached: goalReached, unlocked: funded && goalReached, tiers: COLLECTIVE_TIERS, mine, rows };
+}
+
 /* ---------------- API ---------------- */
 async function api(req, res, url) {
   const sj = (code, obj) => sendJson(res, code, obj, req);
@@ -384,7 +441,10 @@ async function api(req, res, url) {
     return sj(200, {
       categories: db.prepare('SELECT * FROM categories WHERE enabled=1 ORDER BY sort').all().map(c => ({ ...c, missions: db.prepare(`SELECT m.*, p.name provider_name, p.slug provider_slug FROM missions m JOIN providers p ON p.id=m.provider_id WHERE m.category_id=? AND m.enabled=1 AND p.enabled=1 ORDER BY m.reward_cents DESC`).all(c.id) })),
       providers: db.prepare('SELECT slug,name,kind,description,integration_type,wall_url FROM providers WHERE enabled=1').all(),
-      settings: publicSettings(), leaderboard_weekly: leaderboard('weekly').slice(0, 10) });
+      settings: publicSettings(), collective: collectiveInfo(user ? user.id : null), leaderboard_weekly: leaderboard('weekly').slice(0, 10) });
+  }
+  if (P === '/api/collective' && M === 'GET') {
+    return sj(200, collectiveInfo(user ? user.id : null));
   }
   if (P === '/api/leaderboard' && M === 'GET') {
     const type = url.searchParams.get('type') === 'monthly' ? 'monthly' : 'weekly';
@@ -737,7 +797,7 @@ async function api(req, res, url) {
     }
     if (P === '/api/admin/settings' && M === 'GET') return sj(200, { settings: publicSettings(), treasury_cents: +getSetting('treasury_cents', 0), mail_configured: !!(process.env.SMTP_HOST || process.env.MAIL_WEBHOOK_URL), raw: Object.fromEntries(db.prepare('SELECT key,value FROM settings').all().map(r => [r.key, r.value])) });
     if (P === '/api/admin/settings' && M === 'POST') {
-      const NUMKEYS = ['treasury_cents', 'withdraw_min_cents', 'palier_points', 'palier_reward_cents', 'bonus_weekly_1', 'bonus_weekly_2', 'bonus_weekly_3', 'bonus_monthly_1', 'bonus_monthly_2', 'bonus_monthly_3'];
+      const NUMKEYS = ['treasury_cents', 'withdraw_min_cents', 'palier_points', 'palier_reward_cents', 'bonus_weekly_1', 'bonus_weekly_2', 'bonus_weekly_3', 'bonus_monthly_1', 'bonus_monthly_2', 'bonus_monthly_3', 'collective_goal_points', 'collective_budget_cents'];
       for (const k of NUMKEYS) if (body[k] !== undefined) {
         const v = Math.round(+body[k]);
         if (!isFinite(v) || v < 0) return sj(400, { error: 'Valeur invalide pour « ' + k + ' » (entier positif requis).' });
@@ -757,6 +817,45 @@ async function api(req, res, url) {
       }
       audit(user.id, 'settings_update', Object.keys(body).filter(k => [...NUMKEYS, 'withdraw_methods', 'require_verified', ...Object.keys(TEXKEYS)].includes(k)).join(','));
       return sj(200, { ok: true });
+    }
+    if (P === '/api/admin/collective/fund' && M === 'POST') {
+      const budget = Math.max(0, Math.round(+getSetting('collective_budget_cents', 580000) || 0));
+      const escrow = Math.max(0, Math.round(+getSetting('collective_escrow_cents', 0) || 0));
+      if (budget <= 0) return sj(400, { error: 'Budget collectif invalide (paramètres).' });
+      const needed = budget - escrow;
+      if (needed <= 0) { setSetting('collective_funded_period', String(periodStart('monthly'))); return sj(200, { ok: true, escrow_cents: escrow, budget_cents: budget, message: 'Budget du classement collectif déjà intégralement financé : ' + eur(escrow) + ' séquestrés.' }); }
+      const treasury = Math.round(+getSetting('treasury_cents', 0) || 0);
+      if (treasury < needed) return sj(400, { error: `Trésorerie insuffisante pour financer le classement : il manque ${eur(needed - treasury)} (besoin : ${eur(needed)}, trésorerie libre : ${eur(Math.max(0, treasury))}). Alimentez la trésorerie dans Paramètres, puis réessayez.` });
+      setSetting('treasury_cents', treasury - needed);
+      setSetting('collective_escrow_cents', escrow + needed);
+      setSetting('collective_funded_period', String(periodStart('monthly')));
+      audit(user.id, 'collective_fund', eur(needed) + ' séquestrés (budget ' + eur(budget) + ')');
+      return sj(200, { ok: true, escrow_cents: escrow + needed, budget_cents: budget, message: `${eur(needed)} prélevés sur la trésorerie et séquestrés : le budget du classement collectif est intégralement financé (${eur(budget)}).` });
+    }
+    if (P === '/api/admin/collective/distribute' && M === 'POST') {
+      const info = collectiveInfo(null);
+      if (!info.funded) return sj(400, { error: 'Budget non intégralement financé : financez d’abord le classement (bouton « Financer le budget »), puis distribuez.' });
+      if (!info.goal_reached) return sj(400, { error: `Objectif collectif pas encore atteint : ${info.points.toLocaleString('fr-FR')} / ${info.goal_points.toLocaleString('fr-FR')} points. Le classement se débloque à ${info.goal_points.toLocaleString('fr-FR')} points.` });
+      let escrow = Math.max(0, Math.round(+getSetting('collective_escrow_cents', 0) || 0));
+      let paid = 0, skipped = 0, deferred = 0;
+      for (const row of info.rows) {
+        if (!row.reward_cents) continue;
+        const exists = db.prepare("SELECT id FROM bonuses WHERE user_id=? AND period_type='collective' AND period_start=?").get(row.user_id, info.period_start);
+        if (exists) { skipped++; continue; }
+        if (escrow < row.reward_cents) { deferred++; continue; }
+        try {
+          db.prepare("INSERT INTO bonuses(user_id,period_type,period_start,rank,amount_cents,created_at) VALUES(?,?,?,?,?,?)")
+            .run(row.user_id, 'collective', info.period_start, row.rank, row.reward_cents, now());
+        } catch { skipped++; continue; }
+        escrow -= row.reward_cents;
+        setSetting('collective_escrow_cents', escrow);
+        db.prepare('UPDATE users SET bonus_total_cents=bonus_total_cents+? WHERE id=?').run(row.reward_cents, row.user_id);
+        ledger(row.user_id, 'collective_bonus', row.reward_cents, `Prix classement collectif mensuel — rang ${row.rank}`, 'collective');
+        notify(row.user_id, 'Prix du classement collectif', `Rang ${row.rank} au classement collectif mensuel : +${eur(row.reward_cents)} !`);
+        paid++;
+      }
+      audit(user.id, 'collective_distribute', 'période ' + info.period_start + ' payés:' + paid + ' déjà:' + skipped + ' différés:' + deferred);
+      return sj(200, { ok: true, paid, skipped, deferred, message: `${paid} prix distribué(s) depuis le budget séquestré (${eur(info.budget_cents)}).` + (deferred ? ` ${deferred} différé(s) : budget séquestré insuffisant.` : '') });
     }
     if (P === '/api/admin/distribute-bonuses' && M === 'POST') {
       const type = body.period_type === 'monthly' ? 'monthly' : 'weekly';

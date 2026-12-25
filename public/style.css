@@ -331,3 +331,7 @@ nav#mainnav a.btn:hover{color:#0c0e11}
     box-shadow:none;background:transparent;
   }
 }
+
+/* Classement collectif mensuel */
+.progress{border-radius:999px}
+.coll-done{animation:pulseGlow 2.6s ease-in-out infinite}

@@ -254,3 +254,84 @@ test('headers de sécurité et fichiers statiques', async () => {
     assert.equal(r.status, 401); // non connecté et route inconnue : refus explicite
   } finally { proc.kill(); }
 });
+
+test('classement collectif mensuel : objectif, séquestre, déblocage, distribution', async () => {
+  const { proc, base } = await startServer(3200);
+  try {
+    let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Admin Coll', email: 'admin-coll@test.fr', password: 'password123', dob: '1990-01-01', accept_terms: true } });
+    assert.equal(r.status, 201);
+    const adminTok = r.body.token;
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Alice Coll', email: 'alice-coll@test.fr', password: 'password123', dob: '1995-01-01', accept_terms: true } });
+    assert.equal(r.status, 201);
+    const aliceTok = r.body.token;
+
+    // Objectif collectif réduit pour le test (250 points) + trésorerie réelle de test
+    r = await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { treasury_cents: 600000, collective_goal_points: 250 } });
+    assert.equal(r.status, 200);
+    r = await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { collective_goal_points: -5 } });
+    assert.equal(r.status, 400, 'objectif négatif refusé');
+
+    // Mission manuelle validée -> 250 points collectifs
+    r = await req(base, '/api/admin/providers', { method: 'POST', token: adminTok, body: { slug: 'manuel-coll', name: 'Partenaire collectif', requires_cash_rewards: true, enabled: true, validation_mode: 'manuel', payout_cents: 100 } });
+    assert.equal(r.status, 201);
+    const provId = r.body.id;
+    const pub = (await req(base, '/api/public')).body;
+    const catId = pub.categories.find(c => c.slug === 'videos').id;
+    r = await req(base, '/api/admin/missions', { method: 'POST', token: adminTok, body: { title: 'Mission collective', provider_id: provId, category_id: catId, reward_cents: 250 } });
+    assert.equal(r.status, 201);
+    const missionId = r.body.id;
+    r = await req(base, '/api/missions/start', { method: 'POST', token: aliceTok, body: { mission_id: missionId } });
+    assert.equal(r.status, 201);
+    const convId = r.body.conversion_id;
+    await req(base, `/api/conversions/${convId}/complete`, { method: 'POST', token: aliceTok, body: {} });
+    r = await req(base, `/api/admin/conversions/${convId}`, { method: 'POST', token: adminTok, body: { action: 'validate', revenue_cents: 400 } });
+    assert.equal(r.status, 200);
+
+    // Objectif atteint mais budget NON financé : verrouillé, aucune ligne de classement
+    r = await req(base, '/api/collective');
+    assert.equal(r.body.points, 250);
+    assert.equal(r.body.participants, 1);
+    assert.equal(r.body.goal_reached, true);
+    assert.equal(r.body.funded, false);
+    assert.equal(r.body.unlocked, false);
+    assert.equal(r.body.rows.length, 0);
+    assert.equal(r.body.budget_cents, 580000);
+    assert.equal(r.body.tiers.reduce((t, x) => t + (x.to - x.from + 1) * x.amount_cents, 0), 580000, 'barème = 5 800 €');
+
+    // Notification de franchissement pour la participante
+    r = await req(base, '/api/notifications', { token: aliceTok });
+    assert.ok(r.body.items.some(n => n.title.includes('Objectif collectif atteint')));
+
+    // Distribution impossible avant financement
+    r = await req(base, '/api/admin/collective/distribute', { method: 'POST', token: adminTok, body: {} });
+    assert.equal(r.status, 400);
+
+    // Financement : séquestre intégral depuis la trésorerie, puis déblocage
+    r = await req(base, '/api/admin/collective/fund', { method: 'POST', token: adminTok, body: {} });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.escrow_cents, 580000);
+    r = await req(base, '/api/collective', { token: aliceTok });
+    assert.equal(r.body.unlocked, true);
+    assert.equal(r.body.rows.length, 1);
+    assert.equal(r.body.rows[0].reward_cents, 100000, '1er = 1 000 €');
+    assert.equal(r.body.mine.rank, 1);
+    assert.equal(r.body.mine.reward_cents, 100000);
+
+    // Reference du financement : un second financement sans trésorerie suffisante échoue proprement
+    // (après distribution il manquera 100 000 centimes de séquestre, trésorerie libre < besoin)
+    r = await req(base, '/api/admin/collective/distribute', { method: 'POST', token: adminTok, body: {} });
+    assert.equal(r.body.paid, 1, JSON.stringify(r.body));
+    r = await req(base, '/api/wallet', { token: aliceTok });
+    assert.equal(r.body.user.balance_cents, 100250, '250 de mission + 100 000 de prix collectif');
+    r = await req(base, '/api/admin/collective/distribute', { method: 'POST', token: adminTok, body: {} });
+    assert.equal(r.body.paid, 0);
+    assert.equal(r.body.skipped, 1, 'idempotent : pas de double paiement');
+    r = await req(base, '/api/admin/collective/fund', { method: 'POST', token: adminTok, body: {} });
+    assert.equal(r.status, 400, 'trésorerie insuffisante pour re-séquestrer');
+
+    // Accueil : même état collectif dans /api/public
+    r = await req(base, '/api/public');
+    assert.equal(r.body.collective.unlocked, true);
+    assert.equal(r.body.collective.points, 250);
+  } finally { proc.kill(); }
+});

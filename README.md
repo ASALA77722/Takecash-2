@@ -79,6 +79,28 @@ Dans l'administration, chaque fournisseur a un type d'intégration (tous exigent
 Liens de tracking : les missions acceptent les macros `{user_id}`, `{subid}`, `{click_id}` /
 `{external_id}` dans leur URL partenaire — elles sont remplacées par les vraies valeurs au démarrage.
 
+## Classement collectif mensuel
+
+Objectif communautaire par défaut : **550 000 points** collectés pendant le mois
+(somme des points des offres validées, tous les utilisateurs). La barre de progression
+collective s'affiche sur l'accueil et sur la page « Collectif » (compteur actualisé
+toutes les 15 secondes, jalons de 25/50/75/90/100 % notifiés).
+
+Le classement ne se débloque que si **deux conditions** sont réunies :
+
+1. l'objectif de points est atteint ;
+2. le **budget des prix (5 800 € par défaut) est intégralement séquestré** depuis la
+   trésorerie libre (Administration → Paramètres → « Financer le budget »), avant toute
+   promesse. Le financement est refusé si la trésorerie ne couvre pas le complément.
+
+Prix (budget total 5 800 €) : 1er = 1 000 € · 2e–10e = 100 € · 11e–50e = 20 € ·
+51e–100e = 10 € · 101e–500e = 4 € · 501e–1000e = 2 €. L'administrateur distribue ensuite
+les prix depuis le budget séquestré (Paramètres → « Distribuer les prix », idempotent,
+chaque prix tracé au journal/répertoire du bénéficiaire).
+
+Conversion de référence affichée aux utilisateurs : 55 points = 1 €
+(550 000 points = 10 000 €). C'est une référence de calcul, **pas** une garantie de revenus.
+
 ## Fonctionnement des revenus
 
 1. L'utilisateur réalise une mission → conversion `pending`, montant promis « en attente ».
