@@ -79,6 +79,22 @@ Dans l'administration, chaque fournisseur a un type d'intégration (tous exigent
 Liens de tracking : les missions acceptent les macros `{user_id}`, `{subid}`, `{click_id}` /
 `{external_id}` dans leur URL partenaire — elles sont remplacées par les vraies valeurs au démarrage.
 
+## Parrainage
+
+Chaque utilisateur reçoit un **code personnel** (8 caractères) et un lien d'invitation
+(`#/inscription?ref=CODE`), visibles dans son profil avec ses filleuls et ses gains de parrainage.
+Le filleul indique le code à l'inscription (le lien le pré-remplit).
+
+Les bonus parrainage par défaut (réglables dans Administration → Paramètres) :
+
+- **filleul : +0,50 €** et **parrain : +0,50 €** (50 centimes chacun) ;
+- versés **une seule fois par filleul, uniquement après sa première mission validée**
+  par un partenaire ou manuellement par l'admin — jamais à la simple inscription ;
+- prélevés sur la **trésorerie** : si elle est insuffisante, le versement est différé et
+  réessayé à la validation suivante du filleul ;
+- anti-fraude : aucun bonus si filleul et parrain partagent le même identifiant d'appareil,
+  identifiant de transaction unique (`ref:<filleul>`) empêchant tout double versement.
+
 ## Classement collectif mensuel
 
 Objectif communautaire par défaut : **550 000 points** collectés pendant le mois

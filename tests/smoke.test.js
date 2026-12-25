@@ -335,3 +335,69 @@ test('classement collectif mensuel : objectif, séquestre, déblocage, distribut
     assert.equal(r.body.collective.points, 250);
   } finally { proc.kill(); }
 });
+
+test('parrainage : bonus à la première mission validée, sans doublon', async () => {
+  const { proc, base } = await startServer(3201);
+  try {
+    let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Admin Ref', email: 'admin-ref@test.fr', password: 'password123', dob: '1990-01-01', accept_terms: true } });
+    assert.equal(r.status, 201);
+    const adminTok = r.body.token;
+    await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { treasury_cents: 100000 } });
+
+    // Parrain
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Parrain', email: 'parrain@test.fr', password: 'password123', dob: '1992-01-01', accept_terms: true, device_id: 'dev-parrain' } });
+    assert.equal(r.status, 201);
+    const parrainTok = r.body.token, parrainId = r.body.user.id, code = r.body.user.referral_code;
+    assert.match(code, /^[A-Z0-9]{8}$/);
+
+    // Filleul inscrit via le code du parrain (en minuscules : normalisé)
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Filleule', email: 'filleule@test.fr', password: 'password123', dob: '1996-01-01', accept_terms: true, device_id: 'dev-filleule', referral_code: code.toLowerCase() } });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.user.referred_by, parrainId);
+    assert.match(r.body.user.referral_code, /^[A-Z0-9]{8}$/);
+    const filleuleTok = r.body.token;
+
+    // Code invalide : inscription normale mais aucun parrain
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Sans Parrain', email: 'sansparrain@test.fr', password: 'password123', dob: '1999-01-01', accept_terms: true, referral_code: 'ZZZZZZZZ' } });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.user.referred_by, 0);
+
+    // Vue parrain avant toute mission : filleul listée, aucun gain
+    r = await req(base, '/api/referral', { token: parrainTok });
+    assert.equal(r.body.code, code);
+    assert.equal(r.body.filleuls_count, 1);
+    assert.equal(r.body.total_earned_cents, 0);
+    assert.equal(r.body.filleuls[0].bonus_paid, false);
+
+    // Première mission validée du filleul -> filleul +50c, parrain +50c
+    r = await req(base, '/api/admin/providers', { method: 'POST', token: adminTok, body: { slug: 'manuel-ref', name: 'Partenaire ref', requires_cash_rewards: true, enabled: true, validation_mode: 'manuel', payout_cents: 100 } });
+    const provId = r.body.id;
+    const pub = (await req(base, '/api/public')).body;
+    const catId = pub.categories.find(c => c.slug === 'videos').id;
+    r = await req(base, '/api/admin/missions', { method: 'POST', token: adminTok, body: { title: 'Mission filleule', provider_id: provId, category_id: catId, reward_cents: 250 } });
+    const missionId = r.body.id;
+    const validateOnce = async () => {
+      let s = await req(base, '/api/missions/start', { method: 'POST', token: filleuleTok, body: { mission_id: missionId } });
+      assert.equal(s.status, 201, JSON.stringify(s.body));
+      await req(base, `/api/conversions/${s.body.conversion_id}/complete`, { method: 'POST', token: filleuleTok, body: {} });
+      s = await req(base, `/api/admin/conversions/${s.body.conversion_id}`, { method: 'POST', token: adminTok, body: { action: 'validate', revenue_cents: 400 } });
+      assert.equal(s.status, 200);
+    };
+    await validateOnce();
+    r = await req(base, '/api/wallet', { token: filleuleTok });
+    assert.equal(r.body.user.balance_cents, 300, '250 de mission + 50 de bonus filleul');
+    r = await req(base, '/api/wallet', { token: parrainTok });
+    assert.equal(r.body.user.balance_cents, 50, 'bonus parrain crédité une fois');
+
+    // Deuxième mission du filleul : aucun nouveau bonus parrainage
+    await validateOnce();
+    r = await req(base, '/api/wallet', { token: filleuleTok });
+    assert.equal(r.body.user.balance_cents, 550);
+    r = await req(base, '/api/referral', { token: parrainTok });
+    assert.equal(r.body.total_earned_cents, 50);
+    assert.equal(r.body.filleuls[0].bonus_paid, true);
+    assert.equal(r.body.filleuls[0].validated_count, 2);
+    r = await req(base, '/api/notifications', { token: parrainTok });
+    assert.ok(r.body.items.some(n => n.title.toLowerCase().includes('parrainage')));
+  } finally { proc.kill(); }
+});

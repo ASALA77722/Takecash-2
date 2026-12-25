@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS users(
  status TEXT NOT NULL DEFAULT 'active', email_verified INTEGER NOT NULL DEFAULT 0,
  verify_token TEXT DEFAULT '', reset_token TEXT DEFAULT '', reset_expires INTEGER DEFAULT 0,
  signup_ip TEXT DEFAULT '', device_id TEXT DEFAULT '', flagged INTEGER NOT NULL DEFAULT 0,
+ referral_code TEXT DEFAULT '', referred_by INTEGER NOT NULL DEFAULT 0,
  balance_cents INTEGER NOT NULL DEFAULT 0, pending_cents INTEGER NOT NULL DEFAULT 0,
  total_earned_cents INTEGER NOT NULL DEFAULT 0, bonus_total_cents INTEGER NOT NULL DEFAULT 0,
  created_at INTEGER NOT NULL, last_login_at INTEGER DEFAULT 0);
@@ -89,11 +90,25 @@ CREATE TABLE IF NOT EXISTS audit_logs(
   const misCols = db.prepare("PRAGMA table_info(missions)").all().map(c => c.name);
   if (!misCols.includes('external_id')) db.exec("ALTER TABLE missions ADD COLUMN external_id TEXT DEFAULT ''");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_missions_ext ON missions(provider_id, external_id) WHERE external_id<>''");
+  const userCols = db.prepare("PRAGMA table_info(users)").all().map(c => c.name);
+  if (!userCols.includes('referral_code')) db.exec("ALTER TABLE users ADD COLUMN referral_code TEXT DEFAULT ''");
+  if (!userCols.includes('referred_by')) db.exec("ALTER TABLE users ADD COLUMN referred_by INTEGER NOT NULL DEFAULT 0");
 }
 
 /* ---------------- Helpers ---------------- */
 const now = () => Date.now();
 const uid = (n = 24) => crypto.randomBytes(n).toString('hex');
+const REF_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+function genRefCode() {
+  let code = '';
+  for (let i = 0; i < 8; i++) code += REF_ALPHABET[crypto.randomInt(REF_ALPHABET.length)];
+  return code;
+}
+function freshRefCode() {
+  let code = genRefCode(), guard = 0;
+  while (db.prepare('SELECT id FROM users WHERE referral_code=?').get(code) && guard++ < 50) code = genRefCode();
+  return code;
+}
 const hashPw = (pw) => { const s = uid(16); return s + ':' + crypto.scryptSync(pw, s, 64).toString('hex'); };
 const checkPw = (pw, stored) => { try { const [s, h] = stored.split(':'); return crypto.timingSafeEqual(Buffer.from(h, 'hex'), crypto.scryptSync(pw, s, 64)); } catch { return false; } };
 const sha = (t) => crypto.createHash('sha256').update(t).digest('hex');
@@ -217,6 +232,32 @@ function validHttpUrl(u) {
   try { const x = new URL(u); return x.protocol === 'http:' || x.protocol === 'https:'; } catch { return false; }
 }
 
+/* Parrainage : bonus filleul + bonus parrain, une seule fois par filleul, uniquement
+   après sa première mission VALIDÉE (jamais à la simple inscription).
+   Protégé par la trésorerie (différé si insuffisante, réessayé à la validation suivante)
+   et anti-fraude : même appareil que le parrain = aucun bonus. */
+function maybeReferralRewards(filleulId) {
+  const filleul = db.prepare('SELECT * FROM users WHERE id=?').get(filleulId);
+  if (!filleul || !filleul.referred_by) return;
+  const parrain = db.prepare('SELECT * FROM users WHERE id=?').get(filleul.referred_by);
+  if (!parrain || parrain.id === filleul.id || parrain.status !== 'active') return;
+  if (filleul.device_id && parrain.device_id && filleul.device_id === parrain.device_id) return;
+  const ref = 'ref:' + filleul.id;
+  const pay = (uid2, amt, kind, desc) => {
+    amt = Math.max(0, Math.round(+amt || 0));
+    if (!amt) return;
+    if (db.prepare('SELECT id FROM transactions WHERE user_id=? AND kind=? AND ref=?').get(uid2, kind, ref)) return;
+    const treasury = Math.round(+getSetting('treasury_cents', 0) || 0);
+    if (treasury < amt) return; // différé : réessayé à la prochaine mission validée du filleul
+    setSetting('treasury_cents', treasury - amt);
+    db.prepare('UPDATE users SET bonus_total_cents=bonus_total_cents+? WHERE id=?').run(amt, uid2);
+    ledger(uid2, kind, amt, desc, ref);
+    notify(uid2, 'Bonus parrainage', `+${eur(amt)} crédités sur votre portefeuille (parrainage).`);
+  };
+  pay(filleul.id, getSetting('referral_filleul_cents', 50), 'referral_filleul', 'Bonus de bienvenue parrainage (première mission validée)');
+  pay(parrain.id, getSetting('referral_parrain_cents', 50), 'referral_parrain', 'Bonus parrainage — première mission validée de ' + filleul.name);
+}
+
 /* Récompense différée : la trésorerie doit couvrir la promesse avant tout crédit. */
 function validateConversion(conv, revenueCents) {
   revenueCents = Math.max(0, Math.round(+revenueCents || 0));
@@ -233,6 +274,7 @@ function validateConversion(conv, revenueCents) {
     .run(conv.reward_cents, conv.reward_cents, conv.user_id);
   ledger(conv.user_id, 'mission', conv.reward_cents, 'Récompense mission validée', 'conv:' + conv.id);
   notify(conv.user_id, 'Récompense créditée', `Vous avez gagné ${eur(conv.reward_cents)} pour votre mission validée.`);
+  maybeReferralRewards(conv.user_id);
   try {
     const goal = Math.max(0, Math.round(+getSetting('collective_goal_points', 550000) || 0));
     if (goal > 0) {
@@ -255,7 +297,8 @@ function validateConversion(conv, revenueCents) {
 function seed() {
   const defaults = { withdraw_min_cents: 500, withdraw_methods: 'PayPal,Virement bancaire', treasury_cents: 0, revenue_total_cents: 0,
     bonus_weekly_1: 0, bonus_weekly_2: 0, bonus_weekly_3: 0, bonus_monthly_1: 0, bonus_monthly_2: 0, bonus_monthly_3: 0, require_verified: 0, palier_points: 1500000, palier_reward_cents: 0,
-    collective_goal_points: 550000, collective_budget_cents: 580000, collective_escrow_cents: 0 };
+    collective_goal_points: 550000, collective_budget_cents: 580000, collective_escrow_cents: 0,
+    referral_filleul_cents: 50, referral_parrain_cents: 50 };
   for (const [k, v] of Object.entries(defaults)) if (getSetting(k, null) === null) setSetting(k, v);
   if (db.prepare('SELECT COUNT(*) c FROM categories').get().c === 0) {
     const cats = [
@@ -272,6 +315,10 @@ function seed() {
   // Sinon : le premier compte inscrit deviendra automatiquement administrateur (voir /register).
 }
 seed();
+// Codes de parrainage des comptes créés avant le système : génération unique si manquant.
+for (const u of db.prepare("SELECT id FROM users WHERE referral_code='' OR referral_code IS NULL").all())
+  db.prepare('UPDATE users SET referral_code=? WHERE id=?').run(freshRefCode(), u.id);
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_refcode ON users(referral_code) WHERE referral_code<>''");
 
 /* Synchronisation des offres d'un fournisseur API : JSON attendu = tableau (ou {offers:[...]})
    d'objets {id, title, description?, reward_cents|payout (en centimes ou €), duration?, conditions?, url?, category?}. */
@@ -354,7 +401,8 @@ function clearSessionCookie(res, req) { res.setHeader('Set-Cookie', sessionCooki
 /* Empreinte factice pour égaliser le temps de réponse quand l'email n'existe pas. */
 const DUMMY_HASH = hashPw('takecash-temps-constant');
 const pubUser = (u) => u && ({ id: u.id, email: u.email, name: u.name, dob: u.dob, age: Math.max(0, ageOf(u.dob)), role: u.role, status: u.status, email_verified: !!u.email_verified,
-  balance_cents: u.balance_cents, pending_cents: u.pending_cents, total_earned_cents: u.total_earned_cents, bonus_total_cents: u.bonus_total_cents, flagged: u.flagged });
+  balance_cents: u.balance_cents, pending_cents: u.pending_cents, total_earned_cents: u.total_earned_cents, bonus_total_cents: u.bonus_total_cents, flagged: u.flagged,
+  referral_code: u.referral_code || '', referred_by: u.referred_by || 0 });
 const applyMacros = (url, uid, ext) => (url || '').replaceAll('{user_id}', String(uid)).replaceAll('{subid}', String(uid)).replaceAll('{external_id}', String(ext || '')).replaceAll('{click_id}', String(ext || ''));
 const totalPoints = (uid) => db.prepare("SELECT COALESCE(SUM(points),0) p FROM conversions WHERE user_id=? AND status='validated'").get(uid).p;
 function palierInfo(userId) {
@@ -466,8 +514,11 @@ async function api(req, res, url) {
     const token = uid(20);
     const isFirst = db.prepare('SELECT COUNT(*) c FROM users').get().c === 0;
     const role = isFirst ? 'admin' : 'user';
-    const id = db.prepare('INSERT INTO users(email,password_hash,name,dob,role,verify_token,signup_ip,device_id,flagged,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
-      .run(email, hashPw(password), name || 'Utilisateur', dob, role, sha(token), ip, device_id, flagged, now()).lastInsertRowid;
+    const refCode = freshRefCode();
+    const refInput = str(body.referral_code || body.ref || body.code, 32).trim().toUpperCase();
+    const parrainRow = refInput ? db.prepare('SELECT id FROM users WHERE referral_code=?').get(refInput) : null;
+    const id = db.prepare('INSERT INTO users(email,password_hash,name,dob,role,verify_token,signup_ip,device_id,flagged,referral_code,referred_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(email, hashPw(password), name || 'Utilisateur', dob, role, sha(token), ip, device_id, flagged, refCode, parrainRow ? parrainRow.id : 0, now()).lastInsertRowid;
     const sessionToken = makeSession(res, id, req);
     notify(id, 'Bienvenue sur Takecash', 'Vérifiez votre email pour activer les récompenses.');
     let mailSent = false;
@@ -568,6 +619,17 @@ async function api(req, res, url) {
     clearSessionCookie(res, req);
     return sj(200, { ok: true, message: 'Compte supprimé. Vos données personnelles ont été effacées.' });
   }
+  if (P === '/api/referral' && M === 'GET') {
+    const filleuls = db.prepare(`SELECT u.id, u.name, u.created_at, u.status,
+      (SELECT COUNT(*) FROM conversions c WHERE c.user_id=u.id AND c.status='validated') validated_count,
+      (SELECT COUNT(*) FROM transactions t WHERE t.user_id=u.id AND t.kind='referral_filleul' AND t.ref='ref:'||u.id) bonus_paid
+      FROM users u WHERE u.referred_by=? ORDER BY u.id`).all(user.id);
+    const total = db.prepare("SELECT COALESCE(SUM(amount_cents),0) v FROM transactions WHERE user_id=? AND kind='referral_parrain'").get(user.id).v;
+    return sj(200, { code: user.referral_code || '', filleuls_count: filleuls.length, total_earned_cents: total,
+      filleul_cents: Math.max(0, Math.round(+getSetting('referral_filleul_cents', 50) || 0)),
+      parrain_cents: Math.max(0, Math.round(+getSetting('referral_parrain_cents', 50) || 0)),
+      filleuls: filleuls.map(f => ({ id: f.id, name: f.name, created_at: f.created_at, status: f.status, validated_count: f.validated_count, bonus_paid: !!f.bonus_paid })) });
+  }
   if (P === '/api/notifications' && M === 'GET') return sj(200, { items: db.prepare('SELECT * FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 50').all(user.id) });
   if (P === '/api/notifications/read' && M === 'POST') { db.prepare('UPDATE notifications SET is_read=1 WHERE user_id=?').run(user.id); return sj(200, { ok: true }); }
 
@@ -653,7 +715,7 @@ async function api(req, res, url) {
         flagged_users: q('SELECT COUNT(*) v FROM users WHERE flagged=1'),
         anomalies: db.prepare('SELECT id,email,name,signup_ip,device_id,flagged,created_at FROM users WHERE flagged=1 ORDER BY id DESC LIMIT 20').all() });
     }
-    if (P === '/api/admin/users' && M === 'GET') return sj(200, { items: db.prepare('SELECT id,email,name,dob,role,status,email_verified,flagged,balance_cents,pending_cents,total_earned_cents,created_at,signup_ip FROM users ORDER BY id DESC LIMIT 200').all() });
+    if (P === '/api/admin/users' && M === 'GET') return sj(200, { items: db.prepare('SELECT id,email,name,dob,role,status,email_verified,flagged,balance_cents,pending_cents,total_earned_cents,created_at,signup_ip,referral_code,referred_by FROM users ORDER BY id DESC LIMIT 200').all() });
     if (P.startsWith('/api/admin/users/') && M === 'POST') {
       const id = +P.split('/')[4];
       const target = db.prepare('SELECT * FROM users WHERE id=?').get(id);
@@ -797,7 +859,7 @@ async function api(req, res, url) {
     }
     if (P === '/api/admin/settings' && M === 'GET') return sj(200, { settings: publicSettings(), treasury_cents: +getSetting('treasury_cents', 0), mail_configured: !!(process.env.SMTP_HOST || process.env.MAIL_WEBHOOK_URL), raw: Object.fromEntries(db.prepare('SELECT key,value FROM settings').all().map(r => [r.key, r.value])) });
     if (P === '/api/admin/settings' && M === 'POST') {
-      const NUMKEYS = ['treasury_cents', 'withdraw_min_cents', 'palier_points', 'palier_reward_cents', 'bonus_weekly_1', 'bonus_weekly_2', 'bonus_weekly_3', 'bonus_monthly_1', 'bonus_monthly_2', 'bonus_monthly_3', 'collective_goal_points', 'collective_budget_cents'];
+      const NUMKEYS = ['treasury_cents', 'withdraw_min_cents', 'palier_points', 'palier_reward_cents', 'bonus_weekly_1', 'bonus_weekly_2', 'bonus_weekly_3', 'bonus_monthly_1', 'bonus_monthly_2', 'bonus_monthly_3', 'collective_goal_points', 'collective_budget_cents', 'referral_filleul_cents', 'referral_parrain_cents'];
       for (const k of NUMKEYS) if (body[k] !== undefined) {
         const v = Math.round(+body[k]);
         if (!isFinite(v) || v < 0) return sj(400, { error: 'Valeur invalide pour « ' + k + ' » (entier positif requis).' });

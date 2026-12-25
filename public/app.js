@@ -78,13 +78,6 @@ function paintCollective(c){
   set('coll-status', collStatusText(c));
   collMilestones(c);
 }
-function animateCount(el, to){
-  if (!el) return;
-  const dur = 900, t0 = performance.now();
-  const step = (t) => { const p = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - p, 3);
-    el.textContent = fmtPts(Math.round(to * e)); if (p < 1) requestAnimationFrame(step); };
-  requestAnimationFrame(step);
-}
 async function vHome(){
  const pub = await getPublic();
  const missions = pub.categories.flatMap(c => c.missions).slice(0, 6);
@@ -103,21 +96,7 @@ async function vHome(){
  <div class="card center"><h3>2. Faites une mission</h3><p class="muted">Quelques minutes.</p></div>
  <div class="card center"><h3>3. Retirez vos gains</h3><p class="muted">Dès ${eur(pub.settings.withdraw_min_cents)}.</p></div>
  </div>
- ${pub.collective ? `<section class="card" style="max-width:760px;margin:22px auto 0;text-align:center">
- <div class="rowflex" style="justify-content:space-between"><h2 style="margin:0">Classement collectif mensuel</h2><span class="badge gold" id="coll-pct">${pub.collective.pct} %</span></div>
- <p style="margin:10px 0 4px">La communauté a collecté <strong id="coll-points">${fmtPts(pub.collective.points)}</strong> / ${fmtPts(pub.collective.goal_points)} points.</p>
- <div class="progress" style="height:16px;margin:10px 0"><i id="coll-bar" style="width:${pub.collective.pct}%"></i></div>
- <p class="muted" style="margin:0">Plus que <strong id="coll-remaining">${fmtPts(pub.collective.remaining)}</strong> points pour débloquer le classement · <span id="coll-participants">${fmtPts(pub.collective.participants)}</span> participant(s) ce mois-ci</p>
- <p class="small muted" id="coll-status" style="margin:8px 0 0">${collStatusText(pub.collective)}</p>
- <p class="small muted" style="margin:6px 0 0">Référence : 55 points = 1 € · 550 000 points = 10 000 € (référence de calcul, pas une garantie de revenus).</p>
- <p style="margin:12px 0 0"><a class="btn sm" href="#/collectif">Voir le classement collectif</a></p>
- </section>` : ''}
  ${missions.length ? `<h2 class="center">Missions du moment</h2><div class="grid g3">${missions.map(m=>`<div class="card mission-card"><div><span class="badge">Partenaire · ${esc(m.provider_name)}</span></div><h3>${esc(m.title)}</h3><div class="rowflex" style="justify-content:space-between;margin-top:auto"><span class="reward">${eur(m.reward_cents)}</span><a class="btn sm" href="#/missions">Voir</a></div></div>`).join('')}</div>` : ''}`;
- if (pub.collective) {
-   animateCount($('#coll-points'), pub.collective.points);
-   collMilestones(pub.collective);
-   pageTimer = setInterval(async()=>{ try { paintCollective(await api('/api/collective')); } catch {} }, 15000);
- }
 }
 async function vMissions(){
  const pub = await getPublic();
@@ -232,18 +211,21 @@ async function vLegal(key){
 
 /* ---------- Auth ---------- */
 function vRegister(){
+ let refInit = '';
+ try { const m = location.hash.match(/[?&]ref=([^&]*)/); if (m) refInit = decodeURIComponent(m[1]).toUpperCase().slice(0, 32); } catch {}
  $('#app').innerHTML = `<div class="formwrap card"><h1 style="font-size:28px">Créer un compte</h1><p class="muted">Gratuit · 30 secondes · 18 ans et plus</p>
  <form id="f-reg"><label>Nom ou pseudo<input name="name" required maxlength="60" placeholder="Ex. Alex Martin"></label>
  <label>Email<input name="email" type="email" required autocomplete="email" placeholder="vous@exemple.fr"></label>
  <label>Mot de passe (8 caractères min.)<input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
  <label>Date de naissance<input name="dob" type="date" required></label>
+ <label>Code de parrainage (optionnel)<input name="referral_code" value="${esc(refInit)}" maxlength="32" placeholder="Ex. AB12CD34 — laisse vide si personne ne t'a invité" style="text-transform:uppercase"></label>
  <label style="font-weight:400"><input type="checkbox" name="accept" required style="width:auto"> J'accepte les <a href="#/cgu" target="_blank">conditions d'utilisation</a> et la <a href="#/confidentialite" target="_blank">politique de confidentialité</a></label>
  <button class="btn" style="width:100%">S'inscrire</button></form>
  <div id="reg-result"></div><p class="muted small center">Déjà inscrit ? <a href="#/connexion">Se connecter</a></p></div>`;
  $('#f-reg').onsubmit = async e=>{
  e.preventDefault(); const f = new FormData(e.target);
  let device = localStorage.getItem('tc_device'); if (!device){ device = Math.random().toString(36).slice(2)+Date.now(); localStorage.setItem('tc_device',device); }
- try{ const r = await api('/api/auth/register',{method:'POST',body:{name:f.get('name'),email:f.get('email'),password:f.get('password'),dob:f.get('dob'),accept_terms:f.get('accept')==='on',device_id:device}});
+ try{ const r = await api('/api/auth/register',{method:'POST',body:{name:f.get('name'),email:f.get('email'),password:f.get('password'),dob:f.get('dob'),accept_terms:f.get('accept')==='on',device_id:device, referral_code:f.get('referral_code')}});
  if(r.token) localStorage.setItem('tc_token', r.token); await refreshMe(); toast(r.message); location.hash = r.user && r.user.role==='admin' ? '#/admin' : '#/dashboard'; return;
  }catch(err){ $('#reg-result').innerHTML = `<div class="alert err">${esc(err.message)}</div>`; }
  };
@@ -317,6 +299,7 @@ async function vWallet(isHistory){
  if (needAuth()) return;
  const w = await api('/api/wallet'); const min = w.settings.withdraw_min_cents;
  const statusBadge = s => ({pending:'<span class="badge pending">En attente</span>',approved:'<span class="badge pending">Approuvé</span>',paid:'<span class="badge paid">Payé</span>',rejected:'<span class="badge rejected">Refusé</span>',validated:'<span class="badge paid">Validée</span>',reversed:'<span class="badge reversed">Annulée</span>',rejected:'<span class="badge rejected">Refusée</span>'}[s]||esc(s));
+ const kindLabel = k => ({mission:'Mission',bonus:'Bonus classement',collective_bonus:'Prix classement collectif',palier:'Palier',admin_credit:'Envoi admin',admin_debit:'Retrait admin',referral_filleul:'Parrainage — bienvenue',referral_parrain:'Parrainage',withdrawal_hold:'Retrait (en attente)',withdrawal_refund:'Retrait refusé',withdrawal_paid:'Retrait payé',reversal:'Annulation'}[k]||k);
  $('#app').innerHTML = `<h1>${isHistory?'Historique':'Portefeuille'}</h1>${verifyBanner()}
  <div class="grid g4">
  <div class="card stat"><span>Disponible</span><b class="green" id="wallet-balance">${eur(w.user.balance_cents)}</b></div>
@@ -337,7 +320,7 @@ async function vWallet(isHistory){
  </div></div>`:''}
  <h2>${isHistory?'Transactions':'Historique des transactions'}</h2>
  <div class="card" style="overflow-x:auto"><table><tr><th>Date</th><th>Type</th><th>Description</th><th>Montant</th><th>Solde après</th></tr>
- ${w.transactions.map(t=>`<tr><td>${dateFR(t.created_at)}</td><td><span class="badge ${(t.kind==='bonus')?'gold':''}">${esc(t.kind)}</span></td><td>${esc(t.description)}</td><td style="color:${t.amount_cents>=0?'var(--green)':'var(--red)'}"><strong>${t.amount_cents>=0?'+':''}${eur(t.amount_cents)}</strong></td><td>${eur(t.balance_after)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucune transaction.</td></tr>'}</table></div>
+ ${w.transactions.map(t=>`<tr><td>${dateFR(t.created_at)}</td><td><span class="badge ${(t.kind==='bonus'||t.kind==='collective_bonus'||t.kind.startsWith('referral'))?'gold':''}">${esc(kindLabel(t.kind))}</span></td><td>${esc(t.description)}</td><td style="color:${t.amount_cents>=0?'var(--green)':'var(--red)'}"><strong>${t.amount_cents>=0?'+':''}${eur(t.amount_cents)}</strong></td><td>${eur(t.balance_after)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucune transaction.</td></tr>'}</table></div>
  <h2>Conversions partenaires</h2>
  <div class="card" style="overflow-x:auto"><table><tr><th>Mission</th><th>Récompense</th><th>Statut</th><th>Date</th></tr>
  ${w.conversions.map(c=>`<tr><td>${esc(c.title)}</td><td>${eur(c.reward_cents)}</td><td>${statusBadge(c.status)}${c.note?`<br><span class="small muted">${esc(c.note)}</span>`:''}</td><td>${dateFR(c.created_at)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Aucune conversion.</td></tr>'}</table></div>
@@ -360,6 +343,7 @@ function vProfile(){
  <label>Mot de passe actuel<input name="current" type="password" required autocomplete="current-password"></label>
  <label>Nouveau mot de passe (8 caractères min.)<input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
  <button class="btn">Mettre à jour</button><div id="pw-result"></div></form>
+ <div class="card"><h3>Parrainage</h3><div id="ref-body"><p class="muted">Chargement…</p></div></div>
  <div class="card"><h3>Session</h3><p class="muted">Rôle : ${esc(ME.role)} · Membre depuis votre inscription.</p>
  <button class="btn danger" id="btn-logout">Se déconnecter</button>
  <p style="margin-top:16px"><button class="btn ghost sm" id="btn-export" type="button">Télécharger mes données (export JSON)</button></p>
@@ -373,6 +357,18 @@ function vProfile(){
  try{ const r=await api('/api/change-password',{method:'POST',body:{current:fd.get('current'),password:fd.get('password')}}); localStorage.removeItem('tc_token'); ME=null; renderNav(); toast(r.message); location.hash='#/connexion'; }
  catch(err){ $('#pw-result').innerHTML=`<div class="alert err">${esc(err.message)}</div>`; } };
  $('#btn-logout').onclick = async()=>{ try{ await api('/api/auth/logout',{method:'POST',body:{}}); }catch{} localStorage.removeItem('tc_token'); ME=null; renderNav(); location.hash='#/'; };
+ api('/api/referral').then(d=>{
+   const box = $('#ref-body'); if (!box) return;
+   const link = location.origin + '#/inscription?ref=' + d.code;
+   box.innerHTML = `<p class="muted small">Partagez votre lien : quand un filleul valide sa première mission, vous recevez chacun un bonus parrainage (filleul ${eur(d.filleul_cents)} · parrain ${eur(d.parrain_cents)}), une seule fois par filleul.</p>
+   <label>Votre code<input readonly value="${esc(d.code)}"></label>
+   <label>Votre lien d'invitation<input id="ref-link" readonly value="${esc(link)}"></label>
+   <button class="btn sm" type="button" id="btn-copy-ref">Copier le lien</button>
+   <p style="margin-top:12px"><strong>${d.filleuls_count} filleul(s)</strong> · ${eur(d.total_earned_cents)} gagnés via le parrainage</p>
+   ${d.filleuls.length ? d.filleuls.map(f=>`<div class="notif"><div><strong>${esc(f.name)}</strong> <span class="small muted">inscrit le ${dateFR(f.created_at)} · ${f.validated_count} mission(s) validée(s)${f.bonus_paid ? ' · bonus versé' : ' · bonus après première mission validée'}</span></div></div>`).join('') : '<p class="muted small">Aucun filleul pour le moment — partagez votre lien !</p>'}`;
+   const cb = $('#btn-copy-ref');
+   if (cb) cb.onclick = async()=>{ const inp = $('#ref-link'); try { await navigator.clipboard.writeText(inp.value); } catch { inp.select(); document.execCommand('copy'); } toast('Lien de parrainage copié'); };
+ }).catch(()=>{ const box = $('#ref-body'); if (box) box.innerHTML = '<p class="muted small">Parrainage indisponible pour le moment.</p>'; });
  $('#btn-export').onclick = async()=>{ try{ const d = await api('/api/account/export');
    const blob = new Blob([JSON.stringify(d, null, 2)], {type:'application/json'});
    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'takecash-mes-donnees.json'; a.click(); URL.revokeObjectURL(a.href);
@@ -423,7 +419,7 @@ async function vAdmin(){
  } else if (tab==='users'){
  const d = await api('/api/admin/users');
  bodyHtml = `<div class="card" style="overflow-x:auto"><table><tr><th>Email</th><th>Nom</th><th>Rôle</th><th>Statut</th><th>Solde</th><th>IP</th><th>Actions</th></tr>
- ${d.items.map(u=>`<tr><td>${esc(u.email)}${u.flagged?' ':''}</td><td>${esc(u.name)}<br><span class="small muted">${u.dob} · vérifié: ${u.email_verified?'oui':'non'}</span></td><td>${esc(u.role)}</td><td>${esc(u.status)}</td><td>${eur(u.balance_cents)}</td><td class="small">${esc(u.signup_ip)}</td>
+ ${d.items.map(u=>`<tr><td>${esc(u.email)}${u.flagged?' ':''}</td><td>${esc(u.name)}<br><span class="small muted">${u.dob} · vérifié: ${u.email_verified?'oui':'non'}${u.referred_by?` · parrain #${u.referred_by}`:''}</span></td><td>${esc(u.role)}</td><td>${esc(u.status)}</td><td>${eur(u.balance_cents)}</td><td class="small">${esc(u.signup_ip)}</td>
  <td><div class="rowflex"><button class="btn sm ghost" data-u="${u.id}" data-a="toggle">${u.status==='active'?'Suspendre':'Réactiver'}</button><button class="btn sm ghost" data-u="${u.id}" data-a="flag">${u.flagged?'Retirer le drapeau':'Signaler'}</button>${u.email_verified?'':`<button class="btn sm ghost" data-u="${u.id}" data-a="verify">Vérifier l'email (manuel)</button>`}<button class="btn sm ghost" data-u="${u.id}" data-a="resetpw">Nouveau mot de passe</button></div></td></tr>`).join('')}</table></div>`;
  } else if (tab==='wallet'){
         const [u,t] = await Promise.all([api('/api/admin/users'), api('/api/admin/wallet-transfers')]);
@@ -497,6 +493,10 @@ async function vAdmin(){
  <label>1er<input name="bonus_weekly_1" type="number" step="0.01" min="0" value="${((+r.bonus_weekly_1||0)/100).toFixed(2)}"></label><label>2e<input name="bonus_weekly_2" type="number" step="0.01" min="0" value="${((+r.bonus_weekly_2||0)/100).toFixed(2)}"></label><label>3e<input name="bonus_weekly_3" type="number" step="0.01" min="0" value="${((+r.bonus_weekly_3||0)/100).toFixed(2)}"></label>
  <h4>Bonus mensuel (€)</h4>
  <label>1er<input name="bonus_monthly_1" type="number" step="0.01" min="0" value="${((+r.bonus_monthly_1||0)/100).toFixed(2)}"></label><label>2e<input name="bonus_monthly_2" type="number" step="0.01" min="0" value="${((+r.bonus_monthly_2||0)/100).toFixed(2)}"></label><label>3e<input name="bonus_monthly_3" type="number" step="0.01" min="0" value="${((+r.bonus_monthly_3||0)/100).toFixed(2)}"></label>
+ <h4>Parrainage</h4>
+ <p class="small muted">Bonus versé une seule fois par filleul, uniquement quand sa <strong>première mission est validée</strong> (jamais à la simple inscription). Anti-fraude : aucun bonus si le filleul utilise le même appareil que le parrain ; versement différé si la trésorerie est insuffisante. Chaque utilisateur a son code/lien dans son profil.</p>
+ <label>Bonus du filleul (€)<input name="referral_filleul_eur" type="number" step="0.01" min="0" value="${((+r.referral_filleul_cents||0)/100).toFixed(2)}"></label>
+ <label>Bonus du parrain (€)<input name="referral_parrain_eur" type="number" step="0.01" min="0" value="${((+r.referral_parrain_cents||0)/100).toFixed(2)}"></label>
  <h4>Classement collectif mensuel</h4>
  <p class="small muted">La communauté débloque les 1 000 prix lorsque l'objectif de points du mois est atteint <strong>et</strong> que le budget est intégralement séquestré depuis la trésorerie libre (ci-dessus). Budget séquestré actuellement : <strong>${eur(+r.collective_escrow_cents||0)}</strong>. « Financer » prélève exactement le complément nécessaire, jamais plus que la trésorerie disponible.</p>
  <label>Objectif collectif (points)<input name="collective_goal_points" type="number" min="0" value="${r.collective_goal_points||550000}"></label>
@@ -566,6 +566,8 @@ function bindAdminActions(redraw, gotoTab){ document.querySelectorAll('[data-got
  ['bonus_weekly_1','bonus_weekly_2','bonus_weekly_3','bonus_monthly_1','bonus_monthly_2','bonus_monthly_3'].forEach(k=>body[k]=Math.round((+f.get(k)||0)*100));
  body.withdraw_methods=f.get('withdraw_methods'); body.require_verified=f.get('require_verified')==='on'?'1':'0'; body.palier_reward_cents=Math.round((+f.get('palier_reward_eur')||0)*100);
  body.legal_editor=f.get('legal_editor'); body.legal_address=f.get('legal_address'); body.legal_email=f.get('legal_email'); body.legal_host=f.get('legal_host');
+ body.referral_filleul_cents=Math.round((+f.get('referral_filleul_eur')||0)*100);
+ body.referral_parrain_cents=Math.round((+f.get('referral_parrain_eur')||0)*100);
  body.collective_goal_points=Math.round(+f.get('collective_goal_points')||0);
  body.collective_budget_cents=Math.round((+f.get('collective_budget_eur')||0)*100);
  try{ await api('/api/admin/settings',{method:'POST',body}); $('#set-result').innerHTML='<div class="alert">Paramètres enregistrés </div>'; }catch(err){toast(err.message)} };
