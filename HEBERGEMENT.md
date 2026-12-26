@@ -10,6 +10,7 @@
 
 | Hébergeur | Type | Prix indicatif* | Avis |
 |---|---|---|---|
+| **Oracle Cloud « Always Free »** | VPS gratuit | **0 €** | ✅ **Le vrai gratuit durable** : VM gratuite (Ampere ARM ou AMD micro), disque persistant — notre kit Docker fonctionne tel quel. Carte bancaire demandée pour la vérification (sans débit), capacité parfois rare selon la région, réclamation possible si la VM reste totalement inactive |
 | **Hostinger VPS KVM** ou **OVH VPS** | VPS | ~5–8 €/mois | ✅ **Recommandé** : pas cher, support en français, domaine + serveur + boîtes mail au même endroit |
 | **Hetzner Cloud** (CX22) | VPS | ~4–5 €/mois | ✅ Excellent rapport qualité/prix, très fiable (serveurs en Allemagne) |
 | Railway / Render / Fly.io | PaaS | variable | ⚠️ Déploiement rapide, mais volume persistant à configurer et ports SMTP parfois limités |
@@ -19,6 +20,24 @@
 Un VPS avec **1–2 Go de RAM** suffit largement au démarrage.
 
 **Nom de domaine** (~10 €/an chez OVH, Hostinger, Ionos…) : choisis un nom libre, par exemple `ravencash.fr` s'il est disponible. Le `.fr` inspire confiance au public français.
+
+---
+
+## 🆓 Démarrer gratuitement avec Oracle Cloud Always Free
+
+1. Crée un compte sur [cloud.oracle.com/free](https://cloud.oracle.com/free) (email + **région d'accueil** : Paris si disponible, sinon Francfort ou Amsterdam — ce choix est définitif, prends une région européenne).
+2. Vérification d'identité/carte bancaire : **aucun débit**, c'est uniquement la preuve que tu es réel.
+3. **Compute → Instances → Create instance** : image **Ubuntu 24.04**, forme marquée **« Always Free eligible »** (Ampere A1 Flex ARM, ou AMD `E2.1.Micro` si A1 indisponible), **IP publique attribuée**, clé SSH téléchargée (garde le fichier `.key` précieusement).
+4. Dans le **Security List** du réseau (VCN), autorise les ports entrants **22, 80, 443** depuis `0.0.0.0/0`.
+5. Connecte-toi et continue avec l'installation Docker ci-dessous (identique sur ARM : notre image est multi-architecture et sans dépendances natives) :
+
+```bash
+ssh -i ta-clef.key ubuntu@IP_PUBLIQUE
+```
+
+⚠️ **Deux limites à connaître** : Oracle bloque le port SMTP **25** sortant — utilise le **465 ou le 587** (notre config Gmail en 465 fonctionne). Et Oracle peut réclamer une VM totalement inactive : connecte-toi de temps en temps et surveille les emails d'Oracle. Le jour où le site rapporte, migrer vers un VPS payant prend 10 minutes (sauvegarde `data.db` + même installation).
+
+💡 **Domaine gratuit pour tester** : un sous-domaine DuckDNS (`ton-site.duckdns.org`, gratuit) pointé sur le VPS suffit pour démarrer et obtenir le HTTPS. Achète un vrai domaine (~10 €/an) avant l'ouverture publique.
 
 ---
 
