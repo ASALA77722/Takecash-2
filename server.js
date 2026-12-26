@@ -440,12 +440,11 @@ function myLeaderboardRank(userId, type) {
   const better = db.prepare(`SELECT COUNT(*) c FROM (SELECT user_id FROM conversions WHERE status='validated' AND validated_at>=? GROUP BY user_id HAVING SUM(points) > ?)`).get(start, me.pts).c;
   return { rank: better + 1, points: me.pts, user_id: userId };
 }
-/* ---------------- Connexion sociale (OAuth2) : Google / Discord / Apple ---------------- */
+/* ---------------- Connexion sociale (OAuth2) : Google / Discord ---------------- */
 const OAUTH_STATE = new Map();
 function oauthConfigured(pr) {
   if (pr === 'google') return !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
   if (pr === 'discord') return !!(process.env.DISCORD_CLIENT_ID && process.env.DISCORD_CLIENT_SECRET);
-  if (pr === 'apple') return !!(process.env.APPLE_CLIENT_ID && process.env.APPLE_TEAM_ID && process.env.APPLE_KEY_ID && process.env.APPLE_PRIVATE_KEY);
   return false;
 }
 function oauthRedirectUri(req, pr) {
@@ -463,48 +462,15 @@ function oauthRedirectUri(req, pr) {
 }
 function oauthRedirect(res, req, location) { res.writeHead(302, { Location: location, ...securityHeaders(req) }); res.end(); }
 function oauthError(res, req, code) { oauthRedirect(res, req, `/?oauth_error=${code}#/connexion`); }
-function appleClientSecret() {
-  const nowSec = Math.floor(now() / 1000);
-  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  const data = `${b64({ alg: 'ES256', kid: process.env.APPLE_KEY_ID, typ: 'JWT' })}.${b64({ iss: process.env.APPLE_TEAM_ID, iat: nowSec, exp: nowSec + 3600, aud: 'https://appleid.apple.com', sub: process.env.APPLE_CLIENT_ID })}`;
-  let pem = String(process.env.APPLE_PRIVATE_KEY).replace(/\\n/g, '\n');
-  if (!pem.includes('BEGIN')) pem = `-----BEGIN PRIVATE KEY-----\n${pem}\n-----END PRIVATE KEY-----`;
-  const sig = crypto.sign('sha256', Buffer.from(data), { key: crypto.createPrivateKey(pem), dsaEncoding: 'ieee-p1363' });
-  return `${data}.${sig.toString('base64url')}`;
-}
-let appleKeysCache = { at: 0, keys: [] };
-async function verifyAppleIdToken(idToken) {
-  if (!idToken) throw new Error('no id_token');
-  const parts = String(idToken).split('.'); if (parts.length !== 3) throw new Error('bad jwt');
-  const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
-  const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
-  if (now() - appleKeysCache.at > 3600e3) {
-    const r = await fetch('https://appleid.apple.com/auth/keys', { signal: AbortSignal.timeout(15000) });
-    const j = await r.json().catch(() => ({}));
-    appleKeysCache = { at: now(), keys: j.keys || [] };
-  }
-  const jwk = appleKeysCache.keys.find(k => k.kid === header.kid); if (!jwk) throw new Error('apple key');
-  const pub = crypto.createPublicKey({ key: jwk, format: 'jwk' });
-  const ok = crypto.verify('RSA-SHA256', Buffer.from(`${parts[0]}.${parts[1]}`), { key: pub, padding: crypto.constants.RSA_PKCS1_PADDING }, Buffer.from(parts[2], 'base64url'));
-  if (!ok || claims.iss !== 'https://appleid.apple.com' || claims.aud !== process.env.APPLE_CLIENT_ID || !claims.exp || claims.exp < Math.floor(now() / 1000)) throw new Error('apple verify');
-  return claims;
-}
 async function oauthProfile(pr, code, redirectUri, params) {
   const form = new URLSearchParams();
   let tokenUrl;
   if (pr === 'google') { tokenUrl = 'https://oauth2.googleapis.com/token'; form.set('client_id', process.env.GOOGLE_CLIENT_ID); form.set('client_secret', process.env.GOOGLE_CLIENT_SECRET); }
   else if (pr === 'discord') { tokenUrl = 'https://discord.com/api/oauth2/token'; form.set('client_id', process.env.DISCORD_CLIENT_ID); form.set('client_secret', process.env.DISCORD_CLIENT_SECRET); }
-  else { tokenUrl = 'https://appleid.apple.com/auth/token'; form.set('client_id', process.env.APPLE_CLIENT_ID); form.set('client_secret', appleClientSecret()); }
   form.set('code', code); form.set('grant_type', 'authorization_code'); form.set('redirect_uri', redirectUri);
   const tr = await fetch(tokenUrl, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body: form.toString(), signal: AbortSignal.timeout(15000) });
   const tj = await tr.json().catch(() => ({}));
-  if (!tr.ok || (!tj.access_token && pr !== 'apple')) throw new Error('token exchange failed');
-  if (pr === 'apple') {
-    const claims = await verifyAppleIdToken(tj.id_token);
-    let name = '';
-    try { const u = JSON.parse(params.user || '{}'); name = [u.name && u.name.firstName, u.name && u.name.lastName].filter(Boolean).join(' '); } catch {}
-    return { sub: String(claims.sub), email: claims.email ? String(claims.email).toLowerCase() : '', emailVerified: claims.email_verified === true || claims.email_verified === 'true', name };
-  }
+  if (!tr.ok || !tj.access_token) throw new Error('token exchange failed');
   const infoUrl = pr === 'google' ? 'https://openidconnect.googleapis.com/v1/userinfo' : 'https://discord.com/api/users/@me';
   const ur = await fetch(infoUrl, { headers: { Authorization: 'Bearer ' + tj.access_token, Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
   const uj = await ur.json().catch(() => ({}));
@@ -515,7 +481,7 @@ async function oauthProfile(pr, code, redirectUri, params) {
 function publicSettings() {
   return { withdraw_min_cents: +getSetting('withdraw_min_cents', 500), withdraw_methods: getSetting('withdraw_methods', 'PayPal,Virement bancaire').split(',').map(s => s.trim()).filter(Boolean),
     bonus_weekly: [1, 2, 3].map(i => +getSetting('bonus_weekly_' + i, 0)), bonus_monthly: [1, 2, 3].map(i => +getSetting('bonus_monthly_' + i, 0)), require_verified: getSetting('require_verified', '0') === '1', palier_points: +getSetting('palier_points', 550000),
-    oauth: { google: oauthConfigured('google'), discord: oauthConfigured('discord'), apple: oauthConfigured('apple') },
+    oauth: { google: oauthConfigured('google'), discord: oauthConfigured('discord') },
     legal_editor: getSetting('legal_editor', ''), legal_address: getSetting('legal_address', ''), legal_email: getSetting('legal_email', ''), legal_host: getSetting('legal_host', '') };
 }
 
@@ -664,20 +630,19 @@ async function api(req, res, url) {
   /* Connexion sociale : démarrage (redirection prestataire) puis callback */
   if (P.startsWith('/api/auth/oauth/') && M === 'GET' && !P.includes('/callback/')) {
     const pr = P.split('/').pop();
-    if (!['google', 'discord', 'apple'].includes(pr)) { oauthError(res, req, 'provider'); return; }
+    if (!['google', 'discord'].includes(pr)) { oauthError(res, req, 'provider'); return; }
     if (!oauthConfigured(pr)) { oauthError(res, req, 'not_configured'); return; }
     if (OAUTH_STATE.size > 200) for (const [k, v] of OAUTH_STATE) if (v.exp < now()) OAUTH_STATE.delete(k);
     const state = uid(24);
     OAUTH_STATE.set(state, { provider: pr, exp: now() + 10 * 60e3 });
-    const q = new URLSearchParams({ client_id: pr === 'google' ? process.env.GOOGLE_CLIENT_ID : pr === 'discord' ? process.env.DISCORD_CLIENT_ID : process.env.APPLE_CLIENT_ID, redirect_uri: oauthRedirectUri(req, pr), response_type: 'code', state });
+    const q = new URLSearchParams({ client_id: pr === 'google' ? process.env.GOOGLE_CLIENT_ID : process.env.DISCORD_CLIENT_ID, redirect_uri: oauthRedirectUri(req, pr), response_type: 'code', state });
     let url;
     if (pr === 'google') { q.set('scope', 'openid email profile'); q.set('prompt', 'select_account'); url = 'https://accounts.google.com/o/oauth2/v2/auth?' + q; }
     else if (pr === 'discord') { q.set('scope', 'identify email'); q.set('prompt', 'consent'); url = 'https://discord.com/oauth2/authorize?' + q; }
-    else { q.set('scope', 'name email'); q.set('response_mode', 'form_post'); url = 'https://appleid.apple.com/auth/authorize?' + q; }
     oauthRedirect(res, req, url);
     return;
   }
-  const oauthCb = P.match(/^\/api\/auth\/oauth\/callback\/(google|discord|apple)$/);
+  const oauthCb = P.match(/^\/api\/auth\/oauth\/callback\/(google|discord)$/);
   if (oauthCb && (M === 'GET' || M === 'POST')) {
     const pr = oauthCb[1];
     const params = M === 'POST' ? body : Object.fromEntries(url.searchParams);

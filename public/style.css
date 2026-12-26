@@ -378,7 +378,6 @@ nav#mainnav a.btn:hover{color:#0c0e11}
 .btn-oauth:active{transform:scale(.98)}
 .btn-oauth.google{background:linear-gradient(180deg,#e8ecf2,#adb9ca);color:#14181e}
 .btn-oauth.discord{background:linear-gradient(180deg,#5b67e8,#454fc2);color:#fff}
-.btn-oauth.apple{background:linear-gradient(180deg,#171b21,#05070a);color:#f2f4f7;border:1px solid #454f5f}
 
 /* Bouton « Faire des missions » : mis en avant en douceur (même argenté, plus présent) */
 .btn-missions{padding:14px 26px;font-size:16px;font-weight:800;letter-spacing:.2px;box-shadow:0 12px 28px rgba(0,0,0,.55),0 0 0 1px rgba(226,232,240,.45),0 0 20px rgba(174,186,203,.28)}

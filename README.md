@@ -149,19 +149,17 @@ une structure éditable par l'admin — pas des données.
 
 ## Connexion sociale & « se souvenir de moi »
 
-Les pages de connexion et d'inscription affichent **Continuer avec Google / Discord / Apple**.
+Les pages de connexion et d'inscription affichent **Continuer avec Google / Discord**.
 Chaque bouton est actif dès que les identifiants du prestataire sont renseignés
-dans l'environnement du serveur (`GOOGLE_CLIENT_ID/SECRET`, `DISCORD_CLIENT_ID/SECRET`,
-pour Apple : `APPLE_CLIENT_ID` (Service ID), `APPLE_TEAM_ID`, `APPLE_KEY_ID`,
-`APPLE_PRIVATE_KEY` — voir `.env.example`). URL de retour à déclarer chez le
-prestataire : `https://VOTRE-DOMAINE/api/auth/oauth/callback/google` (ou `/discord`, `/apple`).
-Apple exige en plus un compte développeur, un domaine vérifié et la capacité
-« Sign in with Apple » sur le Service ID.
+dans l'environnement du serveur (`GOOGLE_CLIENT_ID/SECRET`,
+`DISCORD_CLIENT_ID/SECRET` — voir `.env.example`). URL de retour à déclarer chez
+le prestataire : `https://VOTRE-DOMAINE/api/auth/oauth/callback/google`
+(ou `/discord`).
 
-Comportement : redirection chez le prestataire, vérification du code (et de la
-signature pour Apple), connexion au compte existant si l'email correspond,
-sinon création automatique du compte. Sans identifiants configurés, le bouton
-répond proprement « pas encore activée par l'administrateur ».
+Comportement : redirection chez le prestataire, vérification du code, connexion
+au compte existant si l'email correspond, sinon création automatique du compte.
+Sans identifiants configurés, le bouton répond proprement
+« pas encore activée par l'administrateur ».
 
 **Se souvenir de moi** (coché par défaut sur la page de connexion) : session de
 30 jours, le site reste connecté entre les visites. Décoché : session de 1 jour.

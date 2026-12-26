@@ -238,7 +238,7 @@ function oauthButtons(){
  return `<div class="oauth-row"><p class="muted small center">ou continuer avec</p>
  <a class="btn-oauth google" href="/api/auth/oauth/google">Continuer avec Google</a>
  <a class="btn-oauth discord" href="/api/auth/oauth/discord">Continuer avec Discord</a>
- <a class="btn-oauth apple" href="/api/auth/oauth/apple">Continuer avec Apple</a></div>`;
+</div>`;
 }
 function vRegister(){
  let refInit = '';

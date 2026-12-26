@@ -430,10 +430,10 @@ test('parrainage : bonus à la première mission validée, sans doublon', async 
 test('connexion sociale (OAuth) : redirection prestataires et callback', async () => {
   const { proc, base } = await startServer(3194, { GOOGLE_CLIENT_ID: 'google-client-test', GOOGLE_CLIENT_SECRET: 'secret-test', DISCORD_CLIENT_ID: 'discord-id-test', DISCORD_CLIENT_SECRET: 'secret-test' });
   try {
-    // Apple non configuré -> retour propre avec erreur
+    // Apple retiré du site : prestataire inconnu -> retour propre avec erreur
     let r = await fetch(base + '/api/auth/oauth/apple', { redirect: 'manual' });
     assert.equal(r.status, 302);
-    assert.ok((r.headers.get('location') || '').includes('oauth_error=not_configured'), r.headers.get('location'));
+    assert.ok((r.headers.get('location') || '').includes('oauth_error=provider'), r.headers.get('location'));
     // Google configuré -> redirection vers l'autorisation Google avec state + callback attendu
     r = await fetch(base + '/api/auth/oauth/google', { redirect: 'manual' });
     assert.equal(r.status, 302);
