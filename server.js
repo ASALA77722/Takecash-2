@@ -536,7 +536,7 @@ async function oauthProfile(pr, code, redirectUri, params) {
 }
 function publicSettings() {
   return { withdraw_min_cents: +getSetting('withdraw_min_cents', 500), withdraw_methods: getSetting('withdraw_methods', 'PayPal,Virement bancaire').split(',').map(s => s.trim()).filter(Boolean),
-    bonus_weekly: [1, 2, 3].map(i => +getSetting('bonus_weekly_' + i, 0)), bonus_monthly: [1, 2, 3].map(i => +getSetting('bonus_monthly_' + i, 0)), require_verified: getSetting('require_verified', '0') === '1', palier_points: +getSetting('palier_points', 550000),
+    bonus_weekly: [1, 2, 3].map(i => +getSetting('bonus_weekly_' + i, 0)), bonus_monthly: [1, 2, 3].map(i => +getSetting('bonus_monthly_' + i, 0)), require_verified: getSetting('require_verified', '0') === '1', mail_configured: mailConfigured(), palier_points: +getSetting('palier_points', 550000),
     oauth: { google: oauthConfigured('google'), discord: oauthConfigured('discord') },
     legal_editor: getSetting('legal_editor', ''), legal_address: getSetting('legal_address', ''), legal_email: getSetting('legal_email', ''), legal_host: getSetting('legal_host', '') };
 }
@@ -1031,7 +1031,7 @@ async function api(req, res, url) {
       else return sj(400, { error: 'Action inconnue.' });
       audit(user.id, 'withdrawal_' + body.action, 'w ' + id); return sj(200, { ok: true });
     }
-    if (P === '/api/admin/settings' && M === 'GET') return sj(200, { settings: publicSettings(), treasury_cents: +getSetting('treasury_cents', 0), mail_configured: !!(process.env.SMTP_HOST || process.env.MAIL_WEBHOOK_URL), raw: Object.fromEntries(db.prepare('SELECT key,value FROM settings').all().map(r => [r.key, r.value])) });
+    if (P === '/api/admin/settings' && M === 'GET') return sj(200, { settings: publicSettings(), treasury_cents: +getSetting('treasury_cents', 0), mail_configured: mailConfigured(), raw: Object.fromEntries(db.prepare('SELECT key,value FROM settings').all().map(r => [r.key, r.value])) });
     if (P === '/api/admin/settings' && M === 'POST') {
       const NUMKEYS = ['treasury_cents', 'withdraw_min_cents', 'palier_points', 'palier_reward_cents', 'bonus_weekly_1', 'bonus_weekly_2', 'bonus_weekly_3', 'bonus_monthly_1', 'bonus_monthly_2', 'bonus_monthly_3', 'collective_goal_points', 'collective_budget_cents', 'referral_filleul_cents', 'referral_parrain_cents'];
       for (const k of NUMKEYS) if (body[k] !== undefined) {

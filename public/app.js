@@ -36,6 +36,12 @@ async function getPublic(){ if (!PUB) PUB = await api('/api/public'); return PUB
 function needAuth(){ if (!ME) { location.hash = '#/connexion'; return true; } return false; }
 function verifyBanner(){
  if (!ME || ME.email_verified) return '';
+ if (!SETTINGS.mail_configured) {
+   const hint = ME.role === 'admin'
+     ? ' Tu es admin : Administration → Utilisateurs → « Vérifier l’email (manuel) » sur ton compte, et c’est débloqué tout de suite.'
+     : ' L’administration peut vérifier ton compte manuellement en attendant — demande-le-lui, ou reviens quand la messagerie sera branchée.';
+   return `<div class="alert warn">📧 <strong>Email non vérifié</strong> — la vérification par email arrive bientôt (messagerie pas encore branchée).${hint}</div>`;
+ }
  return `<div class="alert warn">📧 <strong>Email non vérifié</strong>${SETTINGS.require_verified ? ' — clique le lien reçu par email pour débloquer les missions.' : ' — clique le lien reçu par email, ou renvoie-toi l’email :'}<button class="btn sm" data-resend-verify style="margin-left:8px">Renvoyer l’email</button></div>`;
 }
 

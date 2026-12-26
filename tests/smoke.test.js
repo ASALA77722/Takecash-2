@@ -101,6 +101,7 @@ test('parcours complet de publication', async () => {
     r = await req(base, '/api/admin/categories', { method: 'POST', token: adminTok, body: { slug: 'videos', name: 'Doublon' } });
     assert.equal(r.status, 409);
     const pub = (await req(base, '/api/public')).body;
+    assert.equal(typeof pub.settings.mail_configured, 'boolean', 'le frontend sait si le renvoi d’email est possible');
     const catVideos = pub.categories.find(c => c.slug === 'videos').id;
     r = await req(base, '/api/admin/missions', { method: 'POST', token: adminTok, body: { title: 'Gratuite', provider_id: provId, category_id: catVideos, reward_cents: 0 } });
     assert.equal(r.status, 400);
