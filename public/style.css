@@ -382,3 +382,28 @@ nav#mainnav a.btn:hover{color:#0c0e11}
 /* Bouton « Faire des missions » : mis en avant en douceur (même argenté, plus présent) */
 .btn-missions{padding:14px 26px;font-size:16px;font-weight:800;letter-spacing:.2px;box-shadow:0 12px 28px rgba(0,0,0,.55),0 0 0 1px rgba(226,232,240,.45),0 0 20px rgba(174,186,203,.28)}
 .btn-missions:hover{box-shadow:0 16px 34px rgba(0,0,0,.6),0 0 0 1px rgba(226,232,240,.65),0 0 26px rgba(174,186,203,.38)}
+
+/* Écran d'ouverture (splash) : logo centré, halo argenté discret, barre de progression fine,
+   sortie en fondu quand la première page est prête (voir hideSplash dans app.js). */
+#splash{position:fixed;inset:0;z-index:2000;display:flex;align-items:center;justify-content:center;
+  background:radial-gradient(120% 90% at 50% 32%,#1b2029 0%,#0c0e11 55%,#07080a 100%);
+  transition:opacity .45s ease}
+#splash.done{opacity:0;pointer-events:none}
+.splash-inner{display:flex;flex-direction:column;align-items:center;gap:14px;padding:0 24px;
+  animation:splashIn .55s cubic-bezier(.22,.61,.36,1) both;transition:opacity .3s ease,transform .3s ease}
+#splash.done .splash-inner{opacity:.55;transform:scale(.985)}
+@keyframes splashIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.splash-svg{width:104px;height:auto;filter:drop-shadow(0 10px 28px rgba(174,186,203,.28)) drop-shadow(0 4px 10px rgba(0,0,0,.55))}
+.splash-word{font-size:34px;font-weight:800;letter-spacing:.02em;color:#eef2f7;line-height:1}
+.splash-word .green{background:linear-gradient(92deg,#ffffff 15%,#8b95a5 95%);-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent}
+.splash-bar{width:min(240px,62vw);height:3px;border-radius:99px;background:rgba(255,255,255,.09);overflow:hidden;margin-top:6px}
+.splash-bar i{display:block;height:100%;width:0;border-radius:inherit;background:linear-gradient(90deg,#8b95a5,#eef2f7);
+  animation:splashFill 1.5s cubic-bezier(.22,.61,.36,1) .12s forwards}
+@keyframes splashFill{0%{width:4%}55%{width:68%}100%{width:88%}}
+#splash.done .splash-bar i{width:100%;transition:width .22s ease}
+.splash-status{margin:0;font-size:10.5px;font-weight:700;letter-spacing:.24em;text-transform:uppercase;color:#8b95a5}
+@media (prefers-reduced-motion: reduce){
+  .splash-inner{animation:none}
+  .splash-bar i{animation:none;width:62%}
+  #splash,#splash.done .splash-inner{transition:opacity .12s ease}
+}

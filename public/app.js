@@ -4,6 +4,14 @@ const eur = c => ((c||0)/100).toFixed(2).replace('.',',') + ' €';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtPts = n => (n||0).toLocaleString('fr-FR');
 const dateFR = t => t ? new Date(+t).toLocaleDateString('fr-FR', {day:'2-digit',month:'short',year:'numeric'}) : '—';
+const SPLASH_START = Date.now();
+function hideSplash(){
+ const el = document.getElementById('splash'); if (!el || el.dataset.done) return; el.dataset.done = 1;
+ const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+ const minMs = reduced ? 200 : 700; /* durée minimale d'affichage : pas d'écran qui clignote */
+ setTimeout(() => { el.classList.add('done'); setTimeout(() => el.remove(), 550); }, Math.max(0, minMs - (Date.now() - SPLASH_START)));
+}
+setTimeout(hideSplash, 5000); /* filet de sécurité : l'écran ne doit jamais rester bloqué */
 let ME = null, PUB = null, SETTINGS = {}, pageTimer = null;
 /* Jeton de session : mémoire + localStorage + sessionStorage, jamais bloquant.
    Certains navigateurs mobiles intégrés refusent ou perdent localStorage :
@@ -746,5 +754,6 @@ window.addEventListener('hashchange', route);
      if (oerr) setTimeout(()=>toast(({not_configured:'Cette connexion sociale n’est pas encore activée par l’administrateur.', state:'Lien de connexion expiré, réessaie.', banned:'Compte suspendu.', account_exists:'Un compte existe déjà avec cet email : connecte-toi avec ton mot de passe.', provider:'Le prestataire n’a pas répondu, réessaie.'})[oerr] || 'Connexion sociale impossible pour le moment.'), 300);
    }
  } catch {}
- await refreshMe(); route();
+ await refreshMe();
+ try { await route(); } finally { hideSplash(); }
 })();

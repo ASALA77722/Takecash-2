@@ -266,12 +266,15 @@ test('headers de sécurité et fichiers statiques', async () => {
     assert.ok(csp.includes("script-src 'self'"), csp);
     assert.ok(csp.includes('frame-src'), 'le mur d’offres partenaire doit rester intégrable');
     assert.ok(html.includes('RavenCash'));
+    assert.ok(html.includes('id="splash"'), 'écran de chargement professionnel présent');
     r = await fetch(base + '/%2e%2e/server.js');
     const t = await r.text();
     assert.ok(!t.includes('DatabaseSync'), 'aucune traversée vers le code serveur');
     r = await fetch(base + '/app.js');
     assert.equal(r.status, 200);
-    assert.ok((await r.text()).includes('tc_token'));
+    const appJs = await r.text();
+    assert.ok(appJs.includes('tc_token'));
+    assert.ok(appJs.includes('hideSplash'), 'sortie de l’écran de chargement branchée sur le démarrage');
     r = await fetch(base + '/', { method: 'HEAD' });
     assert.equal(r.status, 200);
     assert.equal(await r.text(), '');
