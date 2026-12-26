@@ -183,8 +183,10 @@ Le modèle est simple et il faut le garder en tête :
    qui finance ces prix ; sans trésorerie suffisante, une distribution est
    différée (jamais perdue) et se relance après alimentation.
 
-Des montants de lancement sont déjà réglés (semaine : 2 € / 1 € / 0,50 € ;
-mois : 10 € / 5 € / 2,50 € ; palier : 5 €) — modifiables à tout moment dans
-Administration → Paramètres. Gardez les `payout_cents` des fournisseurs à des
-montants cohérents : les prix distribués ne doivent pas dépasser durablement
-les revenus partenaires.
+Par défaut, les bonus de podium hebdomadaire/mensuel et la récompense du
+palier sont à 0 : le seul paiement du classement est le barème collectif
+(1er : 1 000 € ; 2e–10e : 100 € ; 11e–50e : 20 € ; 51e–100e : 10 € ;
+101e–500e : 4 € ; 501e–1000e : 2 €). Vous pouvez ajouter des montants de
+podium dans Administration → Paramètres. Gardez les `payout_cents` des
+fournisseurs à des montants cohérents : les prix distribués ne doivent pas
+dépasser durablement les revenus partenaires.

@@ -296,7 +296,7 @@ function validateConversion(conv, revenueCents) {
      dans l'environnement et qu'aucun administrateur n'existe encore. */
 function seed() {
   const defaults = { withdraw_min_cents: 500, withdraw_methods: 'PayPal,Virement bancaire', treasury_cents: 0, revenue_total_cents: 0,
-    bonus_weekly_1: 200, bonus_weekly_2: 100, bonus_weekly_3: 50, bonus_monthly_1: 1000, bonus_monthly_2: 500, bonus_monthly_3: 250, require_verified: 0, palier_points: 550000, palier_reward_cents: 500,
+    bonus_weekly_1: 0, bonus_weekly_2: 0, bonus_weekly_3: 0, bonus_monthly_1: 0, bonus_monthly_2: 0, bonus_monthly_3: 0, require_verified: 0, palier_points: 550000, palier_reward_cents: 0,
     collective_goal_points: 550000, collective_budget_cents: 580000, collective_escrow_cents: 0,
     referral_filleul_cents: 50, referral_parrain_cents: 50 };
   for (const [k, v] of Object.entries(defaults)) if (getSetting(k, null) === null) setSetting(k, v);
@@ -324,6 +324,14 @@ if (!getSetting('launch_defaults_v1', '')) {
   const launchDefaults = { bonus_weekly_1: '200', bonus_weekly_2: '100', bonus_weekly_3: '50', bonus_monthly_1: '1000', bonus_monthly_2: '500', bonus_monthly_3: '250', palier_reward_cents: '500' };
   for (const [k, v] of Object.entries(launchDefaults)) if (String(getSetting(k, '0')) === '0') setSetting(k, v);
   setSetting('launch_defaults_v1', '1');
+}
+// Correction : les montants de podium/palier ajoutés au lancement étaient inventés.
+// Les gains du classement sont ceux du barème collectif ; podium et palier repassent à 0
+// (réglables par l'admin). Une seule fois, et seulement si ce sont encore ces valeurs-là.
+if (!getSetting('podium_defaults_v2', '')) {
+  const invented = { bonus_weekly_1: '200', bonus_weekly_2: '100', bonus_weekly_3: '50', bonus_monthly_1: '1000', bonus_monthly_2: '500', bonus_monthly_3: '250', palier_reward_cents: '500' };
+  for (const [k, v] of Object.entries(invented)) if (String(getSetting(k, '')) === v) setSetting(k, '0');
+  setSetting('podium_defaults_v2', '1');
 }
 // Codes de parrainage des comptes créés avant le système : génération unique si manquant.
 for (const u of db.prepare("SELECT id FROM users WHERE referral_code='' OR referral_code IS NULL").all())
