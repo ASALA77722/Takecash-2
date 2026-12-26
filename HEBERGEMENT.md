@@ -173,6 +173,8 @@ sudo docker run --rm -v ravencash_ravencash-data:/data -v "$PWD":/backup alpine 
 sudo docker compose start app
 ```
 
+Sans Docker (par exemple Serv00) : `npm run backup` crée une copie SQLite cohérente de la base (même serveur en marche) et vérifie son intégrité dans `backups/` — copie ensuite ce fichier hors du serveur.
+
 (Adapte le nom du volume si besoin : `docker volume ls`.) Copie ensuite le fichier `data-AAAA-MM-JJ.db` sur ton ordinateur ou un stockage externe.
 
 ## 🔄 Mettre à jour le site

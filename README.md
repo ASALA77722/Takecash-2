@@ -149,7 +149,8 @@ Conversion de référence affichée aux utilisateurs : 55 points = 1 €
 - Âge 16+ vérifié à l'inscription ; vérification email et réinitialisation par liens réels envoyés par email.
 - Anti multi-comptes (signalement IP/appareil répétés), rôles user/admin, journal d'audit admin.
 - Changement de mot de passe connecté (révoque toutes les sessions).
-- Pages légales alimentées depuis Administration → Paramètres (éditeur, adresse, contact, hébergeur).
+- **Protection R3** : réacceptation bloquante si les conditions ont changé (anciens comptes et comptes OAuth inclus, date de naissance 16+ complétée si manquante), statut « protection » dans l'administration (mentions légales complètes ou liste des champs manquants, APP_URL, messagerie, 2FA admin), limitations dédiées sur les actions sensibles (changement de mot de passe, 2FA, retraits, suppression de compte), effacement des coordonnées de paiement et des identifiants techniques à la suppression du compte, alertes de démarrage en production, sauvegarde SQLite cohérente et vérifiée via `npm run backup`.
+- Pages légales alimentées depuis Administration → Paramètres (éditeur, adresse, contact, SIRET/SIREN optionnel, hébergeur).
 - RGPD en libre-service : export des données et suppression du compte depuis le profil.
 
 ## Pages

@@ -7,6 +7,7 @@ export HOST=127.0.0.1
 export PORT="${PORT:-3000}"   # <-- mets ici le port réservé dans le panneau Serv00
 export NODE_ENV=production
 export TRUST_PROXY=1          # derrière le proxy HTTPS de Serv00
+# export ADMIN_IP_ALLOWLIST=ton-ip-publique  # optionnel : IP(s) autorisée(s) pour /api/admin/*
 # Remplis ces lignes sur le serveur :
 # export APP_URL=https://TON-USER.serv00.net
 # export ADMIN_EMAIL=ton@email.fr

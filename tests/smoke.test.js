@@ -734,3 +734,89 @@ test('pack juridique : CGU « donations », version publique, preuve d’accepta
     assert.ok(ex.body.user.terms_accepted_at > 1000000000000, 'date d’acceptation conservée : ' + ex.body.user.terms_accepted_at);
   } finally { proc.kill(); }
 });
+
+test('R3 : réacceptation bloquante, statut protection, SIRET, limitations sensibles, effacement paiement', async () => {
+  const { DatabaseSync } = require('node:sqlite');
+  const { proc, base, dbPath } = await startServer(3207);
+  try {
+    const appJs = await (await fetch(base + '/app.js')).text();
+    assert.match(appJs, /termsOverlay/, 'porte de réacceptation présente dans le frontend');
+    assert.ok(appJs.includes('/api/profile/accept-terms'), 'endpoint d’acceptation appelé par le frontend');
+    assert.doesNotMatch(appJs, /Le classement paie les meilleurs en euros/, 'plus de promesse de paiement dans le hero');
+
+    let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Admin R3', email: 'adminr3@test.fr', password: 'RecetteForte42!', dob: '1990-01-01', accept_terms: true } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const adminTok = r.body.token;
+
+    let st = await req(base, '/api/admin/settings', { token: adminTok });
+    assert.equal(st.status, 200, JSON.stringify(st.body));
+    assert.equal(st.body.legal_status.complete, false, 'mentions incomplètes au départ');
+    assert.ok(st.body.legal_status.missing.some(x => x.key === 'legal_editor'), 'éditeur manquant signalé');
+
+    r = await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { legal_siret: '123' } });
+    assert.equal(r.status, 400, 'SIRET invalide refusé : ' + JSON.stringify(r.body));
+
+    r = await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { legal_editor: 'RavenCash Test', legal_address: '1 rue de Test, 75001 Paris', legal_email: 'contact@test.fr', legal_siret: '123 456 789 000 12', legal_host: 'Hébergeur Test, adresse de test', treasury_cents: 100000 } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    st = await req(base, '/api/admin/settings', { token: adminTok });
+    assert.equal(st.body.legal_status.complete, true, 'mentions complètes après remplissage');
+    const pub = await req(base, '/api/public');
+    assert.equal(pub.body.settings.legal_siret, '12345678900012', 'SIRET normalisé exposé publiquement');
+    const ov = await req(base, '/api/admin/overview', { token: adminTok });
+    assert.equal(ov.body.protection.legal.complete, true);
+    assert.equal(ov.body.protection.admin_2fa_enabled, false, '2FA admin non activée signalée');
+
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Victime R3', email: 'victime@test.fr', password: 'RecetteForte42!', dob: '1995-01-01', accept_terms: true } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const tok = r.body.token, uidv = r.body.user.id;
+
+    r = await req(base, '/api/admin/wallet-transfer', { method: 'POST', token: adminTok, body: { user_id: uidv, amount_cents: 1000, note: 'Test R3' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    r = await req(base, '/api/withdrawals', { method: 'POST', token: tok, body: { amount_cents: 500, method: 'PayPal', method_detail: 'secret-paiement@example.fr' } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const wid = r.body.id;
+    r = await req(base, `/api/admin/withdrawals/${wid}`, { method: 'POST', token: adminTok, body: { action: 'reject' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+
+    // Ancienne version / compte OAuth : on simule une preuve d’acceptation absente en base.
+    const db1 = new DatabaseSync(dbPath);
+    db1.prepare("UPDATE users SET terms_version='', terms_accepted_at=0 WHERE id=?").run(uidv);
+    db1.close();
+
+    r = await req(base, '/api/missions/start', { method: 'POST', token: tok, body: { mission_id: 999999 } });
+    assert.equal(r.status, 428, 'mission bloquée sans acceptation à jour : ' + JSON.stringify(r.body));
+    assert.equal(r.body.code, 'terms_reaccept_required');
+    r = await req(base, '/api/withdrawals', { method: 'POST', token: tok, body: { amount_cents: 500, method: 'PayPal' } });
+    assert.equal(r.status, 428, 'retrait bloqué sans acceptation à jour');
+
+    r = await req(base, '/api/profile/accept-terms', { method: 'POST', token: tok, body: { accept_terms: false } });
+    assert.equal(r.status, 400, 'acceptation explicite requise');
+    r = await req(base, '/api/profile/accept-terms', { method: 'POST', token: tok, body: { accept_terms: true } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.user.terms_version, '24 décembre 2026');
+    assert.ok(r.body.user.terms_accepted_at > 0);
+
+    r = await req(base, '/api/missions/start', { method: 'POST', token: tok, body: { mission_id: 999999 } });
+    r = await req(base, `/api/admin/users/${uidv}`, { method: 'POST', token: adminTok, body: { verify_email: true } });
+    assert.equal(r.status, 200, 'vérification manuelle pour la suite du test : ' + JSON.stringify(r.body));
+    r = await req(base, '/api/missions/start', { method: 'POST', token: tok, body: { mission_id: 999999 } });
+    assert.equal(r.status, 404, 'après acceptation, la porte ne bloque plus (mission introuvable seulement)');
+
+    for (let i = 0; i < 5; i++) {
+      r = await req(base, '/api/change-password', { method: 'POST', token: tok, body: { current: 'mauvais-mot-de-passe', password: 'NouveauMotDePasse42' } });
+      assert.equal(r.status, 401, 'mauvais mot de passe actuel #' + i);
+    }
+    r = await req(base, '/api/change-password', { method: 'POST', token: tok, body: { current: 'mauvais-mot-de-passe', password: 'NouveauMotDePasse42' } });
+    assert.equal(r.status, 429, 'changement de mot de passe limité après 5 échecs');
+
+    r = await req(base, '/api/account/delete', { method: 'POST', token: tok, body: { password: 'RecetteForte42!' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const db2 = new DatabaseSync(dbPath, { readOnly: true });
+    const wrow = db2.prepare('SELECT method_detail FROM withdrawals WHERE user_id=?').get(uidv);
+    const urow = db2.prepare('SELECT totp_secret, provider_id FROM users WHERE id=?').get(uidv);
+    db2.close();
+    assert.equal(wrow.method_detail, '', 'coordonnées de paiement effacées à la suppression');
+    assert.equal(urow.totp_secret, '', 'secret 2FA effacé à la suppression');
+    assert.equal(urow.provider_id, '', 'identifiant OAuth effacé à la suppression');
+  } finally { proc.kill(); }
+});

@@ -34,7 +34,7 @@ async function api(path, opts={}) {
  return d;
 }
 function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'), 3600); }
-async function refreshMe(){ try { const d = await api('/api/me'); ME = d.user; SETTINGS = d.settings || {}; renderNav(); } catch { ME=null; renderNav(); } }
+async function refreshMe(){ try { const d = await api('/api/me'); ME = d.user; SETTINGS = d.settings || {}; renderNav(); maybeShowTermsGate(); } catch { ME=null; renderNav(); } }
 function renderNav(){
  $('#nav-auth').innerHTML = ME
  ? `<a class="balance-pill" href="#/dashboard">💰 ${eur(ME.balance_cents)}</a>${ME.role==='admin'?'<a href="#/admin">🛠️ Admin</a>':''}<a href="#/profil">👤 ${esc(ME.name)}</a>`
@@ -112,7 +112,7 @@ async function vHome(){
  $('#app').innerHTML = `
  <section class="hero">
  <h1>Fais des missions, gagne des <span class="green">points</span></h1>
- <p>📺 Sondages, jeux, vidéos : mission validée = ⭐ des points. 🏆 Le classement paie les meilleurs en euros !</p>
+ <p>📺 Sondages, jeux, vidéos : mission validée = ⭐ des points. 🏆 Les meilleurs peuvent recevoir un don en euros, sans garantie.</p>
  <div class="rowflex" style="justify-content:center">
  <a class="btn btn-missions" href="#/missions">🎯 Faire des missions</a>
  ${ME ? `<a class="btn" href="#/dashboard">👋 Mon tableau de bord</a>` : `<a class="btn" href="#/inscription">🚀 Inscription gratuite</a><a class="btn ghost" href="#/connexion">👋 Connexion</a>`}
@@ -123,7 +123,7 @@ async function vHome(){
  <div class="grid g3" style="max-width:760px;margin:10px auto 0">
  <div class="card center"><div class="big-emoji">📝</div><h3>1 · Inscris-toi</h3></div>
  <div class="card center"><div class="big-emoji">🎯</div><h3>2 · Fais une mission</h3></div>
- <div class="card center"><div class="big-emoji">💸</div><h3>3 · Retire tes gains</h3><p class="muted small" style="margin:0">dès ${eur(pub.settings.withdraw_min_cents)}</p></div>
+ <div class="card center"><div class="big-emoji">💸</div><h3>3 · Demande un versement</h3><p class="muted small" style="margin:0">seuil : ${eur(pub.settings.withdraw_min_cents)} · don discrétionnaire</p></div>
  </div>
  ${missions.length ? `<h2 class="center">🎁 Missions du moment</h2><div class="grid g3">${missions.map(m=>`<div class="card mission-card"><div><span class="badge">Partenaire · ${esc(m.provider_name)}</span></div><h3>${esc(m.title)}</h3><div class="rowflex" style="justify-content:space-between;margin-top:auto"><span class="reward">⭐ ${fmtPts(m.points)} pts</span><a class="btn sm" href="#/missions">👀 Voir</a></div></div>`).join('')}</div>` : ''}`;
 }
@@ -178,9 +178,9 @@ async function vLeaderboard(){
  <p class="muted center">${periodLabel} · se termine le ${endShown.toLocaleDateString('fr-FR', {weekday:'long', day:'numeric', month:'long'})} à 23 h 59</p>
  <div class="tabs"><button class="tab ${type==='weekly'?'active':''}" data-t="weekly">📅 Cette semaine</button><button class="tab ${type==='monthly'?'active':''}" data-t="monthly">🗓️ Ce mois-ci</button></div>
  ${palierBar(d.palier)}
- <p class="muted small center" style="margin-top:12px">${hasBonus ? `Podium : 1er <strong>${eur(bonuses[0])}</strong> · 2e <strong>${eur(bonuses[1])}</strong> · 3e <strong>${eur(bonuses[2])}</strong> — en plus de tes gains de missions.` : 'Aucun bonus de podium configuré pour cette période : seuls tes gains de missions comptent.'}</p>
+ <p class="muted small center" style="margin-top:12px">${hasBonus ? `Podium : 1er <strong>${eur(bonuses[0])}</strong> · 2e <strong>${eur(bonuses[1])}</strong> · 3e <strong>${eur(bonuses[2])}</strong> — dons discrétionnaires, sans garantie (voir les conditions).` : 'Aucune donation de podium configurée pour cette période : seuls les points de missions validées comptent.'}</p>
  <div class="alert">👥 <strong>Défi collectif :</strong> débloquelez ensemble les 1 000 prix du <a href="#/collectif"><strong>classement collectif</strong></a> →</div>
- ${podium.length?`<div class="podium">${podium.map(p=>`<div class="pod ${p.rank===1?'first':''}"><div class="place">${medalEmoji(p.rank)||p.rank}</div><strong>${esc(p.name)}</strong><br><span class="pts">${fmtPts(p.points)} pts</span>${bonuses[p.rank-1]>0?`<br><span class="muted small">Bonus : ${eur(bonuses[p.rank-1])}</span>`:''}</div>`).join('')}</div>`:''}
+ ${podium.length?`<div class="podium">${podium.map(p=>`<div class="pod ${p.rank===1?'first':''}"><div class="place">${medalEmoji(p.rank)||p.rank}</div><strong>${esc(p.name)}</strong><br><span class="pts">${fmtPts(p.points)} pts</span>${bonuses[p.rank-1]>0?`<br><span class="muted small">Don possible : ${eur(bonuses[p.rank-1])}</span>`:''}</div>`).join('')}</div>`:''}
  <div class="card"><table><tr><th>#</th><th>Joueur</th><th>Points</th></tr>
  ${d.rows.slice(0,20).map(r=>`<tr ${ME&&r.user_id===ME.id?'style="background:#14251a"':''}><td>${medalEmoji(r.rank)} ${r.rank}</td><td>${esc(r.name)}${ME&&r.user_id===ME.id?' (vous)':''}</td><td><strong>${fmtPts(r.points)}</strong></td></tr>`).join('') || '<tr><td colspan="3" class="muted">⏳ Aucune mission validée pour le moment…</td></tr>'}
  </table></div>
@@ -208,6 +208,7 @@ async function vCollective(){
  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
  ${c.tiers.map(t=>`<div class="card center"><div class="big-emoji">${t.from===1?'👑':'🎁'}</div><div class="muted small">${tierLabel(t)}</div><div style="font-size:24px;font-weight:800">${eur(t.amount_cents)}</div><div class="muted small">${t.from===t.to?'1 gagnant':(t.to-t.from+1)+' gagnants'}</div></div>`).join('')}
  </div>
+ <p class="small muted">Montants des donations prévues, sans garantie avant déblocage, financement complet et vérification.</p>
  <p class="small muted">${c.funded ? '✅ <strong style="color:#fff">Budget intégralement financé.</strong>' : '🔒 Budget pas encore complet — prix indicatifs pour le moment.'}</p>
  ${c.unlocked ? `<h2>🔓 Classement débloqué — top 1 000</h2><div class="card" style="overflow-x:auto;max-height:560px;overflow-y:auto"><table><tr><th>#</th><th>Joueur</th><th>Points</th><th>Prix</th></tr>
  ${c.rows.map(r=>`<tr ${ME&&r.user_id===ME.id?'style="background:#14251a"':''}><td>${r.rank}</td><td>${esc(r.name)}${ME&&r.user_id===ME.id?' (vous)':''}</td><td><strong>${fmtPts(r.points)}</strong></td><td><strong>${eur(r.reward_cents)}</strong></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Aucune participation pour le moment.</td></tr>'}</table></div>`
@@ -240,6 +241,7 @@ async function legalHtml(key){
   <p><strong>Nom / dénomination :</strong> ${legalField(st, 'legal_editor')}</p>
   <p><strong>Adresse :</strong> ${legalField(st, 'legal_address')}</p>
   <p><strong>Contact :</strong> ${legalField(st, 'legal_email')}</p>
+  ${String(st.legal_siret || '').trim() ? `<p><strong>SIRET/SIREN (si applicable) :</strong> ${esc(st.legal_siret)}</p>` : ''}
   <p><strong>Directeur de la publication :</strong> ${legalField(st, 'legal_editor')}</p>
   <h3>Hébergement</h3>
   <p>Le site RavenCash est hébergé par : ${legalField(st, 'legal_host')}</p>
@@ -407,6 +409,24 @@ function openLegal(key){
  }).catch(() => closeLegal());
 }
 function closeLegal(){ const ov = document.getElementById('legalOverlay'); if (ov) ov.remove(); document.body.style.overflow = ''; }
+function termsStale(){ return !!ME && !!SETTINGS.legal_version && ME.terms_version !== SETTINGS.legal_version; }
+function maybeShowTermsGate(){
+ if (!termsStale() || document.getElementById('termsOverlay')) return;
+ const ov = document.createElement('div');
+ ov.className = 'legal-overlay'; ov.id = 'termsOverlay';
+ const lv = esc(SETTINGS.legal_version || '24 décembre 2026');
+ const dobField = !ME.dob ? `<label style="margin-top:12px">Date de naissance<input id="terms-dob" type="date" required></label>` : '';
+ ov.innerHTML = `<div class="legal-box card" style="max-width:580px"><h2 style="margin-top:0">📄 Conditions à jour</h2><p>Avant de continuer, relis et accepte les <a href="#/cgu" onclick="event.preventDefault();openLegal('cgu')">conditions d’utilisation</a> et la <a href="#/confidentialite" onclick="event.preventDefault();openLegal('confidentialite')">politique de confidentialité</a> (version du ${lv}). Ton acceptation sera conservée avec sa date.</p><form id="f-terms">${dobField}<label style="font-weight:400"><input id="terms-check" type="checkbox" required style="width:auto"> J’accepte les conditions d’utilisation et la politique de confidentialité.</label><div class="rowflex" style="margin-top:14px"><button class="btn" id="terms-accept" type="submit" disabled>J’accepte et je continue</button><button class="btn ghost" id="terms-logout" type="button">Se déconnecter</button></div><div id="terms-result"></div></form></div>`;
+ document.body.appendChild(ov); document.body.style.overflow = 'hidden';
+ const check = ov.querySelector('#terms-check'), btn = ov.querySelector('#terms-accept');
+ check.onchange = () => { btn.disabled = !check.checked; };
+ ov.querySelector('#terms-logout').onclick = async () => { try { await api('/api/auth/logout', { method: 'POST', body: {} }); } catch {} clearToken(); ME = null; ov.remove(); document.body.style.overflow = ''; renderNav(); location.hash = '#/connexion'; };
+ ov.querySelector('#f-terms').onsubmit = async e => { e.preventDefault(); btn.disabled = true;
+  try { const body = { accept_terms: true }; const dobEl = ov.querySelector('#terms-dob'); if (dobEl) body.dob = dobEl.value;
+   const r = await api('/api/profile/accept-terms', { method: 'POST', body }); ME = r.user; ov.remove(); document.body.style.overflow = ''; toast('Conditions acceptées'); await refreshMe(); route(); }
+  catch (err) { const z = ov.querySelector('#terms-result'); if (z) z.innerHTML = `<div class="alert err">${esc(err.message)}</div>`; btn.disabled = false; } };
+ const first = ov.querySelector('#terms-dob') || check; if (first) first.focus();
+}
 
 /* ---------- Auth ---------- */
 function oauthButtons(){
@@ -620,7 +640,7 @@ function vProfile(){
 async function vSupport(){
  $('#app').innerHTML = `<h1>💬 Assistance</h1>
  <div class="grid g2"><div class="card"><h3>❓ Questions fréquentes</h3>
- ${[['Mission « en attente » ?','Le partenaire valide en quelques minutes ou heures — ton statut se met à jour tout seul ✅'],['Quand retirer ?','Dès que ton solde atteint le seuil dans ton portefeuille 💰'],['Mission annulée','Le partenaire a refusé (doublon, fraude…) : le montant est retiré, visible dans ton historique 🧾']].map(f=>`<details class="faq"><summary>${f[0]}</summary><p class="muted">${f[1]}</p></details>`).join('')}</div>
+ ${[['Mission « en attente » ?','Le partenaire valide en quelques minutes ou heures — ton statut se met à jour tout seul ✅'],['Quand demander un versement ?','Dès que ton solde atteint le seuil, tu peux demander un versement (don discrétionnaire, après vérification) 💰'],['Mission annulée','Le partenaire a refusé (doublon, fraude…) : le montant est retiré, visible dans ton historique 🧾']].map(f=>`<details class="faq"><summary>${f[0]}</summary><p class="muted">${f[1]}</p></details>`).join('')}</div>
  <form class="card" id="f-support"><h3>✉️ Écris-nous</h3>
  ${ME?`<label>Sujet<input name="subject" required maxlength="120" placeholder="Objet de votre demande"></label><label>Message<textarea name="message" rows="6" required maxlength="2000" placeholder="Décrivez votre problème…"></textarea></label><button class="btn">✉️ Envoyer</button><div id="s-result"></div>`
  :`<p class="muted">👋 Connecte-toi pour nous écrire.</p><a class="btn" href="#/connexion">👋 Connexion</a>`}</form></div>`;
@@ -641,7 +661,12 @@ async function vAdmin(){
  if (!d.providers_count) steps.push(`<div class="card stat"><span>Étape 1</span><h3>Ajoutez un fournisseur</h3><p class="muted">Votre propre partenaire (validation manuelle par vous) ou un réseau avec postback automatique.</p><button class="btn sm" data-goto="providers">Ajouter</button></div>`);
  if (!d.missions_count && d.providers_count) steps.push(`<div class="card stat"><span>Étape 2</span><h3>Créez une mission</h3><p class="muted">Titre, récompense en €, conditions affichées à l'utilisateur.</p><button class="btn sm" data-goto="missions">Créer</button></div>`);
  if (!d.treasury_cents) steps.push(`<div class="card stat"><span>Étape 3</span><h3>Ajoutez votre trésorerie</h3><p class="muted">Montant réel que vous gardez pour payer les gains (Paramètres). Aucun gain ne sera promis au-delà.</p><button class="btn sm" data-goto="settings">Configurer</button></div>`);
- bodyHtml = (steps.length?`<div class="grid g3" style="margin-bottom:16px">${steps.join('')}</div>`:'') + `<div class="grid g4">
+ const prot = d.protection || {}; const protWarn = [];
+ if (prot.legal && !prot.legal.complete) protWarn.push(`<div class="alert err">🛡️ Mentions légales incomplètes : ${prot.legal.missing.map(x => esc(x.label)).join(', ')}. Complète-les dans Paramètres.</div>`);
+ if (prot.mail_configured === false) protWarn.push(`<div class="alert warn">📧 Messagerie non configurée : vérification email et réinitialisation indisponibles.</div>`);
+ if (prot.app_url_configured === false) protWarn.push(`<div class="alert warn">🔗 APP_URL manquant sur le serveur : configure l’URL publique pour la production.</div>`);
+ if (prot.admin_2fa_enabled === false) protWarn.push(`<div class="alert warn">🔐 2FA admin non activée sur ce compte : active-la dans Profil.</div>`);
+ bodyHtml = protWarn.join('') + (steps.length?`<div class="grid g3" style="margin-bottom:16px">${steps.join('')}</div>`:'') + `<div class="grid g4">
  <div class="card stat"><span>Trésorerie RavenCash</span><b class="green">${eur(d.treasury_cents)}</b></div>
  <div class="card stat"><span>Revenus partenaires encaissés</span><b>${eur(d.revenue_cents)}</b></div>
  <div class="card stat"><span>Récompenses versées</span><b>${eur(d.rewards_cents)}</b></div>
@@ -718,7 +743,7 @@ async function vAdmin(){
  <td>${x.status==='pending'||x.status==='approved'?`<div class="rowflex"><button class="btn sm" data-w="${x.id}" data-a="pay">Marquer payé</button><button class="btn sm danger" data-w="${x.id}" data-a="reject">Refuser (recréditer)</button></div>`:''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Aucune demande.</td></tr>'}</table>
  <p class="small muted">« Marquer payé » confirme que vous avez effectué le paiement sur votre propre moyen (PayPal/virement) pour cet utilisateur. Aucun virement automatique n'est exécuté par le site.</p></div>`;
  } else if (tab==='settings'){
- const d = await api('/api/admin/settings'); const r = d.raw;
+ const d = await api('/api/admin/settings'); const r = d.raw; const legalMissing = ((d.legal_status && d.legal_status.missing) || []).map(x => esc(x.label)).join(', ');
  bodyHtml = `<div class="grid g2"><form class="card" id="f-settings"><h3>Paramètres financiers</h3>
  <label>Trésorerie disponible (€)<input name="treasury_cents" type="number" step="0.01" min="0" value="${((+r.treasury_cents||0)/100).toFixed(2)}"></label>
  <label>Seuil minimum de retrait (centimes)<input name="withdraw_min_cents" type="number" value="${r.withdraw_min_cents||500}"></label>
@@ -741,9 +766,11 @@ async function vAdmin(){
  <div class="rowflex"><button class="btn sm" type="button" id="btn-coll-fund">Financer le budget (séquestrer)</button><button class="btn sm gold" type="button" id="btn-coll-dist">Distribuer les prix du collectif</button></div>
  <div id="coll-result"></div>
  <h4>⚖️ Mentions légales (obligatoires)</h4>
+ ${d.legal_status && d.legal_status.complete ? '<div class="alert">✅ Mentions légales complètes.</div>' : `<div class="alert err">⚠️ Mentions légales incomplètes : ${legalMissing}.</div>`}
  <label>Éditeur (nom ou raison sociale)<input name="legal_editor" maxlength="200" value="${esc(r.legal_editor||'')}" placeholder="Ex. RavenCash — exploitant (votre nom/raison sociale)"></label>
  <label>Adresse de l'éditeur<input name="legal_address" maxlength="500" value="${esc(r.legal_address||'')}" placeholder="Adresse complète"></label>
  <label>Email de contact public<input name="legal_email" type="email" maxlength="254" value="${esc(r.legal_email||'')}" placeholder="contact@votredomaine.fr"></label>
+ <label>SIRET/SIREN (optionnel, si applicable)<input name="legal_siret" maxlength="30" value="${esc(r.legal_siret||'')}" placeholder="Ex. 123 456 789 000 12"></label>
  <label>Hébergeur (nom + adresse)<input name="legal_host" maxlength="500" value="${esc(r.legal_host||'')}" placeholder="Ex. Hébergeur SAS, adresse…"></label>
  <label style="font-weight:400"><input type="checkbox" name="require_verified" style="width:auto" ${(r.require_verified===true||r.require_verified==='1')?'checked':''}> Exiger un email vérifié avant les missions (nécessite la messagerie)</label>
  <p class="small muted">Messagerie : ${d.mail_configured?' configurée (les emails de vérification/réinitialisation sont envoyés)':'️ non configurée — emails non envoyés, vérification et réinitialisation manuelles possibles par l\u2019admin'}</p>
@@ -807,7 +834,7 @@ function bindAdminActions(redraw, gotoTab){ document.querySelectorAll('[data-got
  body.palier_points=Math.round(+f.get('palier_points')||0);
  ['bonus_weekly_1','bonus_weekly_2','bonus_weekly_3','bonus_monthly_1','bonus_monthly_2','bonus_monthly_3'].forEach(k=>body[k]=Math.round((+f.get(k)||0)*100));
  body.withdraw_methods=f.get('withdraw_methods'); body.require_verified=f.get('require_verified')==='on'?'1':'0'; body.palier_reward_cents=Math.round((+f.get('palier_reward_eur')||0)*100);
- body.legal_editor=f.get('legal_editor'); body.legal_address=f.get('legal_address'); body.legal_email=f.get('legal_email'); body.legal_host=f.get('legal_host');
+ body.legal_editor=f.get('legal_editor'); body.legal_address=f.get('legal_address'); body.legal_email=f.get('legal_email'); body.legal_siret=f.get('legal_siret'); body.legal_host=f.get('legal_host');
  body.referral_filleul_cents=Math.round((+f.get('referral_filleul_eur')||0)*100);
  body.referral_parrain_cents=Math.round((+f.get('referral_parrain_eur')||0)*100);
  body.collective_goal_points=Math.round(+f.get('collective_goal_points')||0);

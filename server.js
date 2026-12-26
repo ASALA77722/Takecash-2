@@ -564,7 +564,7 @@ function readBody(req) {
     req.on('data', c => { if (tooBig) return; d += c; if (d.length > 1e6) { tooBig = true; d = ''; } });
     req.on('end', () => {
       if (tooBig) { const e = new Error('Corps de requête trop volumineux.'); e.code = 'PAYLOAD_TOO_LARGE'; return rej(e); }
-      try { const v = d ? JSON.parse(d) : {}; res(v && typeof v === 'object' && !Array.isArray(v) ? v : {}); } catch {
+      try { const v = d ? JSON.parse(d) : {}; const o = (v && typeof v === 'object' && !Array.isArray(v)) ? v : {}; delete o.__proto__; delete o.constructor; delete o.prototype; res(o); } catch {
         try { if (d && String(req.headers['content-type'] || '').includes('application/x-www-form-urlencoded')) { const o = {}; for (const [k, v] of new URLSearchParams(d)) { if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue; o[k] = v; } return res(o); } } catch {}
         res({});
       }
@@ -678,12 +678,22 @@ async function oauthProfile(pr, code, redirectUri, params) {
   return { sub: String(uj.id), email: (uj.email || '').toLowerCase(), emailVerified: uj.verified === true, name: uj.global_name || uj.username || '' };
 }
 const LEGAL_VERSION = '24 décembre 2026'; /* version des textes légaux acceptés à l'inscription (preuve datée conservée en base) */
+function legalStatus() {
+  const required = [['legal_editor', 'éditeur'], ['legal_address', 'adresse'], ['legal_email', 'email légal'], ['legal_host', 'hébergeur']];
+  const missing = [];
+  for (const [key, label] of required) {
+    const v = getSetting(key, '').trim();
+    if (key === 'legal_email' ? !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) : !v) missing.push({ key, label });
+  }
+  return { complete: !missing.length, missing };
+}
+function termsCurrent(u) { return !!u && u.terms_version === LEGAL_VERSION && !!u.terms_accepted_at; }
 function publicSettings() {
   return { withdraw_min_cents: +getSetting('withdraw_min_cents', 500), withdraw_methods: getSetting('withdraw_methods', 'PayPal,Virement bancaire').split(',').map(s => s.trim()).filter(Boolean),
     bonus_weekly: [1, 2, 3].map(i => +getSetting('bonus_weekly_' + i, 0)), bonus_monthly: [1, 2, 3].map(i => +getSetting('bonus_monthly_' + i, 0)), require_verified: getSetting('require_verified', '0') === '1', mail_configured: mailConfigured(), palier_points: +getSetting('palier_points', 550000),
     oauth: { google: oauthConfigured('google'), discord: oauthConfigured('discord') },
     legal_version: LEGAL_VERSION,
-    legal_editor: getSetting('legal_editor', ''), legal_address: getSetting('legal_address', ''), legal_email: getSetting('legal_email', ''), legal_host: getSetting('legal_host', '') };
+    legal_editor: getSetting('legal_editor', ''), legal_address: getSetting('legal_address', ''), legal_email: getSetting('legal_email', ''), legal_siret: getSetting('legal_siret', ''), legal_host: getSetting('legal_host', '') };
 }
 
 /* ---------------- Classement collectif mensuel ----------------
@@ -904,6 +914,24 @@ async function api(req, res, url) {
   if (M === 'POST' && req.headers['x-takecash'] !== '1') return sj(403, { error: 'Requête refusée (protection CSRF).' });
   if (user.status === 'banned' || user.status === 'deleted') return sj(403, { error: 'Compte suspendu.' });
 
+  /* Réacceptation versionnée des conditions : un compte créé avant scrap (sans preuve),
+     via OAuth, ou sur une ancienne version ne peut ni démarrer une mission, ni réclamer,
+     ni demander un retrait, ni administrer tant qu'il n'a pas accepté la version en vigueur.
+     L'endpoint d'acceptation complète aussi la date de naissance (16+) si elle manque (OAuth). */
+  if (P === '/api/profile/accept-terms' && M === 'POST') {
+    if (rateLimited('accept-terms:' + user.id, 10, 3600e3)) return sj(429, { error: 'Trop de demandes. Réessayez plus tard.' });
+    if (body.accept_terms !== true) return sj(400, { error: 'Tu dois accepter les conditions d’utilisation et la politique de confidentialité.' });
+    let dob = user.dob || '';
+    if (!dob) {
+      dob = str(body.dob, 20).trim();
+      if (ageOf(dob) < 16) return sj(400, { error: 'Date de naissance requise : RavenCash est réservé aux 16 ans et plus.' });
+    } else if (ageOf(dob) < 16) return sj(400, { error: 'RavenCash est réservé aux personnes de 16 ans et plus.' });
+    db.prepare('UPDATE users SET terms_version=?, terms_accepted_at=?, dob=? WHERE id=?').run(LEGAL_VERSION, now(), dob, user.id);
+    return sj(200, { ok: true, legal_version: LEGAL_VERSION, user: pubUser(db.prepare('SELECT * FROM users WHERE id=?').get(user.id)) });
+  }
+  { const gated = P.startsWith('/api/admin/') || P === '/api/missions/start' || P === '/api/palier/claim' || P === '/api/withdrawals' || (P.startsWith('/api/conversions/') && P.endsWith('/complete'));
+    if (gated && !termsCurrent(user)) return sj(428, { error: 'Conditions d’utilisation à accepter : relis la version du ' + LEGAL_VERSION + ' puis accepte-les pour continuer.', code: 'terms_reaccept_required', legal_version: LEGAL_VERSION }); }
+
   if (P === '/api/support' && M === 'POST') {
     if (rateLimited('support:' + user.id, 10, 3600e3)) return sj(429, { error: 'Trop de messages. Réessayez plus tard.' });
     const subject = str(body.subject, 120).trim() || 'Assistance', message = str(body.message, 2000).trim();
@@ -920,6 +948,7 @@ async function api(req, res, url) {
     return sent ? sj(200, { ok: true, message: 'Email de vérification renvoyé — vérifie ta boîte (et les indésirables).' }) : sj(503, { error: 'Envoi impossible pour le moment, réessaie plus tard.' });
   }
   if (P === '/api/change-password' && M === 'POST') {
+    if (rateLimited('change-password:' + user.id, 5, 3600e3)) return sj(429, { error: 'Trop de tentatives. Réessayez plus tard.' });
     if (!checkPw(str(body.current), user.password_hash)) return sj(401, { error: 'Mot de passe actuel incorrect.' });
     { const pwErr = passwordPolicyError(str(body.password), user.email); if (pwErr) return sj(400, { error: pwErr }); }
     db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashPw(str(body.password)), user.id);
@@ -928,6 +957,7 @@ async function api(req, res, url) {
     return sj(200, { ok: true, message: 'Mot de passe mis à jour. Reconnectez-vous.' });
   }
   if (P === '/api/profile/totp/setup' && M === 'POST') {
+    if (rateLimited('totp-setup:' + user.id, 5, 3600e3)) return sj(429, { error: 'Trop de demandes. Réessayez plus tard.' });
     const u = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
     if (u.totp_enabled) return sj(400, { error: 'Désactive d’abord la double authentification pour la reconfigurer.' });
     const secret = b32encode(crypto.randomBytes(20));
@@ -935,6 +965,7 @@ async function api(req, res, url) {
     return sj(200, { secret, otpauth: 'otpauth://totp/' + encodeURIComponent('RavenCash:' + user.email) + '?secret=' + secret + '&issuer=RavenCash&digits=6&period=30' });
   }
   if (P === '/api/profile/totp/enable' && M === 'POST') {
+    if (rateLimited('totp-enable:' + user.id, 10, 3600e3)) return sj(429, { error: 'Trop de tentatives. Réessayez plus tard.' });
     const u = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
     if (!u.totp_secret) return sj(400, { error: 'Configure d’abord l’authentification à deux facteurs.' });
     if (!totpVerifyCode(u.totp_secret, str(body.code, 12))) return sj(400, { error: 'Code incorrect : vérifie l’heure de ton téléphone et réessaie.' });
@@ -945,6 +976,7 @@ async function api(req, res, url) {
     return sj(200, { ok: true, backup_codes: codes });
   }
   if (P === '/api/profile/totp/disable' && M === 'POST') {
+    if (rateLimited('totp-disable:' + user.id, 5, 3600e3)) return sj(429, { error: 'Trop de tentatives. Réessayez plus tard.' });
     const u = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
     if (!checkPw(str(body.password), u.password_hash)) return sj(401, { error: 'Mot de passe incorrect.' });
     if (u.totp_enabled && !totpCheck(u, str(body.code, 40))) return sj(400, { error: 'Code de vérification invalide.' });
@@ -966,6 +998,7 @@ async function api(req, res, url) {
       notifications: db.prepare('SELECT * FROM notifications WHERE user_id=? ORDER BY id').all(user.id) });
   }
   if (P === '/api/account/delete' && M === 'POST') {
+    if (rateLimited('account-delete:' + user.id, 5, 3600e3)) return sj(429, { error: 'Trop de tentatives. Réessayez plus tard.' });
     if (!checkPw(str(body.password), user.password_hash)) return sj(401, { error: 'Mot de passe actuel incorrect.' });
     if (db.prepare("SELECT COUNT(*) c FROM withdrawals WHERE user_id=? AND status='pending'").get(user.id).c > 0)
       return sj(400, { error: 'Une demande de retrait est en cours : attendez son traitement avant de supprimer votre compte.' });
@@ -975,7 +1008,8 @@ async function api(req, res, url) {
     db.prepare('DELETE FROM palier_claims WHERE user_id=?').run(user.id);
     db.prepare('DELETE FROM bonuses WHERE user_id=?').run(user.id);
     // Anonymisation irréversible : les lignes comptables (montants, sans donnée personnelle) sont conservées.
-    db.prepare("UPDATE users SET email=?, name=?, dob='', password_hash=?, verify_token='', reset_token='', reset_expires=0, signup_ip='', device_id='', flagged=0, status='deleted', balance_cents=0, pending_cents=0 WHERE id=?")
+    db.prepare("UPDATE withdrawals SET method_detail='' WHERE user_id=?").run(user.id); // coordonnées de paiement effacées avec le compte
+    db.prepare("UPDATE users SET email=?, name=?, dob='', password_hash=?, verify_token='', reset_token='', reset_expires=0, verify_sent_at=0, signup_ip='', device_id='', flagged=0, status='deleted', balance_cents=0, pending_cents=0, provider='', provider_id='', totp_secret='', totp_enabled=0, backup_codes='', login_fail_count=0, login_fail_first=0, login_locked_until=0, referral_code='', last_login_at=0 WHERE id=?")
       .run('deleted-' + user.id + '@deleted.local', 'Compte supprimé', hashPw(uid(24)), user.id);
     clearSessionCookie(res, req);
     return sj(200, { ok: true, message: 'Compte supprimé. Vos données personnelles ont été effacées.' });
@@ -1039,6 +1073,7 @@ async function api(req, res, url) {
       conversions: db.prepare(`SELECT c.*, m.title, p.validation_mode FROM conversions c JOIN missions m ON m.id=c.mission_id JOIN providers p ON p.id=c.provider_id WHERE c.user_id=? ORDER BY c.id DESC LIMIT 50`).all(user.id) });
   }
   if (P === '/api/withdrawals' && M === 'POST') {
+    if (rateLimited('withdraw:' + user.id, 10, 3600e3)) return sj(429, { error: 'Trop de demandes de retrait. Réessayez plus tard.' });
     const amount = Math.round(+body.amount_cents || 0);
     const min = +getSetting('withdraw_min_cents', 500);
     const methods = getSetting('withdraw_methods', '').split(',').map(s => s.trim());
@@ -1075,7 +1110,8 @@ async function api(req, res, url) {
         pending_conversions: q("SELECT COUNT(*) v FROM conversions WHERE status='pending'"),
         pending_withdrawals: q("SELECT COUNT(*) v FROM withdrawals WHERE status='pending'"), providers_count: q('SELECT COUNT(*) v FROM providers'), missions_count: q('SELECT COUNT(*) v FROM missions'),
         flagged_users: q('SELECT COUNT(*) v FROM users WHERE flagged=1'),
-        anomalies: db.prepare('SELECT id,email,name,signup_ip,device_id,flagged,created_at FROM users WHERE flagged=1 ORDER BY id DESC LIMIT 20').all() });
+        anomalies: db.prepare('SELECT id,email,name,signup_ip,device_id,flagged,created_at FROM users WHERE flagged=1 ORDER BY id DESC LIMIT 20').all(),
+        protection: { legal: legalStatus(), mail_configured: mailConfigured(), app_url_configured: !!process.env.APP_URL, admin_2fa_enabled: !!user.totp_enabled, admin_ip_allowlist_enabled: !!process.env.ADMIN_IP_ALLOWLIST } });
     }
     if (P === '/api/admin/users' && M === 'GET') return sj(200, { items: db.prepare('SELECT id,email,name,dob,role,status,email_verified,flagged,balance_cents,pending_cents,total_earned_cents,created_at,signup_ip,referral_code,referred_by,totp_enabled FROM users ORDER BY id DESC LIMIT 200').all() });
     if (P.startsWith('/api/admin/users/') && M === 'POST') {
@@ -1218,7 +1254,7 @@ async function api(req, res, url) {
       else return sj(400, { error: 'Action inconnue.' });
       audit(user.id, 'withdrawal_' + body.action, 'w ' + id); return sj(200, { ok: true });
     }
-    if (P === '/api/admin/settings' && M === 'GET') return sj(200, { settings: publicSettings(), treasury_cents: +getSetting('treasury_cents', 0), mail_configured: mailConfigured(), raw: Object.fromEntries(db.prepare('SELECT key,value FROM settings').all().map(r => [r.key, r.value])) });
+    if (P === '/api/admin/settings' && M === 'GET') return sj(200, { settings: publicSettings(), treasury_cents: +getSetting('treasury_cents', 0), mail_configured: mailConfigured(), legal_status: legalStatus(), raw: Object.fromEntries(db.prepare('SELECT key,value FROM settings').all().map(r => [r.key, r.value])) });
     if (P === '/api/admin/test-mail' && M === 'POST') {
       if (!mailConfigured()) return sj(503, { error: 'Messagerie pas encore configurée : règle SMTP_HOST (ou MAIL_WEBHOOK_URL) dans les variables du serveur, puis réessaie.' });
       const to = str(body.email, 254).trim().toLowerCase();
@@ -1245,10 +1281,15 @@ async function api(req, res, url) {
         setSetting('withdraw_methods', m);
       }
       if (body.require_verified !== undefined) setSetting('require_verified', (body.require_verified === '1' || body.require_verified === 1 || body.require_verified === true) ? '1' : '0');
-      const TEXKEYS = { legal_editor: 200, legal_address: 500, legal_email: 254, legal_host: 500 };
+      const TEXKEYS = { legal_editor: 200, legal_address: 500, legal_email: 254, legal_siret: 30, legal_host: 500 };
       for (const [k, max] of Object.entries(TEXKEYS)) if (body[k] !== undefined) {
-        const v = str(body[k], max).trim();
+        let v = str(body[k], max).trim();
         if (k === 'legal_email' && v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return sj(400, { error: 'Email légal invalide.' });
+        if (k === 'legal_siret' && v) {
+          const digits = v.replace(/\D/g, '');
+          if (!/^\d{9}$/.test(digits) && !/^\d{14}$/.test(digits)) return sj(400, { error: 'SIRET/SIREN invalide : 9 ou 14 chiffres attendus.' });
+          v = digits;
+        }
         setSetting(k, v);
       }
       audit(user.id, 'settings_update', Object.keys(body).filter(k => [...NUMKEYS, 'withdraw_methods', 'require_verified', ...Object.keys(TEXKEYS)].includes(k)).join(',') + (treasuryBefore !== null ? ' | trésorerie ' + treasuryBefore + '->' + getSetting('treasury_cents', '0') + ' cts' : ''));
@@ -1441,6 +1482,17 @@ server.headersTimeout = 20000; /* en-têtes lents coupés vite (anti slow-loris)
 server.requestTimeout = 60000;
 server.keepAliveTimeout = 5000;
 server.on('error', (e) => { console.error('[RavenCash] Erreur serveur:', e.message); process.exitCode = 1; });
+if (process.env.NODE_ENV === 'production') {
+  const warns = [];
+  if (!process.env.APP_URL) warns.push('APP_URL manquant (liens email/légaux et cookies Secure à vérifier)');
+  const ls = legalStatus();
+  if (!ls.complete) warns.push('Mentions légales incomplètes : ' + ls.missing.map(x => x.label).join(', '));
+  if (!mailConfigured()) warns.push('Messagerie non configurée : vérification email et réinitialisation indisponibles');
+  const admins = db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin' AND status='active'").get().c;
+  const admins2fa = db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin' AND status='active' AND totp_enabled=1").get().c;
+  if (admins && !admins2fa) warns.push('Aucun administrateur avec la 2FA activée : active la 2FA dans Profil');
+  for (const w of warns) console.warn('[RavenCash] Production : ' + w + '.');
+}
 server.listen(PORT, HOST, () => console.log(`[RavenCash] http://${HOST}:${PORT} — le premier compte créé devient administrateur.`));
 /* Arrêt propre (déploiement/redémarrage sans corruption de la base) */
 let shuttingDown = false;
