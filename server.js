@@ -760,6 +760,18 @@ async function api(req, res, url) {
     const sent = await sendVerifyMail(user);
     return sent ? sj(200, { ok: true, message: 'Email de vérification renvoyé — vérifie ta boîte (et les indésirables).' }) : sj(503, { error: 'Envoi impossible pour le moment, réessaie plus tard.' });
   }
+  /* Sans messagerie branchée, l'utilisateur peut vérifier son propre compte en 1 clic
+     depuis son bandeau (sinon la vérification manuelle admin serait la seule porte).
+     Dès qu'une messagerie est configurée, ce raccourci se ferme : seul le lien
+     envoyé par email prouve l'adresse. */
+  if (P === '/api/auth/verify-self' && M === 'POST') {
+    if (mailConfigured()) return sj(409, { error: 'Messagerie configurée : clique le lien reçu dans ton email pour vérifier ton adresse.' });
+    if (user.email_verified) return sj(200, { ok: true, message: 'Ton email est déjà vérifié.' });
+    db.prepare("UPDATE users SET email_verified=1, verify_token='', verify_expires=0 WHERE id=?").run(user.id);
+    releaseHeldConversions(user.id);
+    notify(user.id, 'Email vérifié', 'Ton email est vérifié : les missions sont débloquées.');
+    return sj(200, { ok: true, message: 'Email vérifié ! Les missions sont débloquées 🎉' });
+  }
   if (P === '/api/change-password' && M === 'POST') {
     if (!checkPw(str(body.current), user.password_hash)) return sj(401, { error: 'Mot de passe actuel incorrect.' });
     if (str(body.password).length < 8) return sj(400, { error: 'Nouveau mot de passe : 8 caractères minimum.' });

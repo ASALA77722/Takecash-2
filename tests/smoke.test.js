@@ -117,6 +117,8 @@ test('parcours complet de publication', async () => {
     assert.ok(atok, 'lien de vérification reçu par email');
     r = await req(base, '/api/auth/verify', { method: 'POST', body: { token: atok } });
     assert.equal(r.status, 200, JSON.stringify(r.body));
+    const vsBlocked = await req(base, '/api/auth/verify-self', { method: 'POST', token: aliceTok, body: {} });
+    assert.equal(vsBlocked.status, 409, 'messagerie configurée : seul le lien email vérifie');
     // Démarrage par jeton seul, anti-doublon pending, complétion manuelle, validation admin
     r = await req(base, '/api/missions/start', { method: 'POST', token: aliceTok, body: { mission_id: missionId } });
     assert.equal(r.status, 201, JSON.stringify(r.body));
@@ -275,6 +277,15 @@ test('headers de sécurité et fichiers statiques', async () => {
     const meRes = await fetch(base + '/api/me', { headers: { 'X-Session-Token': reg.token } });
     assert.equal(meRes.status, 200);
     assert.equal((await meRes.json()).user.email, 'mobile@test.fr');
+    // Sans messagerie branchée : l'utilisateur vérifie lui-même son compte en 1 clic
+    const pubNoMail = (await req(base, '/api/public')).body;
+    assert.equal(pubNoMail.settings.mail_configured, false);
+    let vs = await req(base, '/api/auth/verify-self', { method: 'POST', token: reg.token, body: {} });
+    assert.equal(vs.status, 200, JSON.stringify(vs.body));
+    const meVerified = await fetch(base + '/api/me', { headers: { 'X-Session-Token': reg.token } });
+    assert.equal((await meVerified.json()).user.email_verified, true, 'compte vérifié par 1 clic');
+    vs = await req(base, '/api/auth/verify-self', { method: 'POST', token: reg.token, body: {} });
+    assert.equal(vs.status, 200, 'déjà vérifié : réponse propre');
     const wRes = await fetch(base + '/api/wallet', { headers: { 'X-Session-Token': reg.token } });
     assert.equal(wRes.status, 200, 'portefeuille via X-Session-Token');
     r = await fetch(base + '/api/inconnu');

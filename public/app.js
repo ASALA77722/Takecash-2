@@ -37,10 +37,8 @@ function needAuth(){ if (!ME) { location.hash = '#/connexion'; return true; } re
 function verifyBanner(){
  if (!ME || ME.email_verified) return '';
  if (!SETTINGS.mail_configured) {
-   const hint = ME.role === 'admin'
-     ? ' Tu es admin : Administration → Utilisateurs → « Vérifier l’email (manuel) » sur ton compte, et c’est débloqué tout de suite.'
-     : ' L’administration peut vérifier ton compte manuellement en attendant — demande-le-lui, ou reviens quand la messagerie sera branchée.';
-   return `<div class="alert warn">📧 <strong>Email non vérifié</strong> — la vérification par email arrive bientôt (messagerie pas encore branchée).${hint}</div>`;
+   const hint = ME.role === 'admin' ? ' Pour les autres comptes : Administration → Utilisateurs → « Vérifier l’email (manuel) ».' : '';
+   return `<div class="alert warn">📧 <strong>Email non vérifié</strong> — clique sur le bouton pour débloquer les missions.${hint}<button class="btn sm" data-verify-self style="margin-left:8px">✅ Vérifier mon email</button></div>`;
  }
  return `<div class="alert warn">📧 <strong>Email non vérifié</strong>${SETTINGS.require_verified ? ' — clique le lien reçu par email pour débloquer les missions.' : ' — clique le lien reçu par email, ou renvoie-toi l’email :'}<button class="btn sm" data-resend-verify style="margin-left:8px">Renvoyer l’email</button></div>`;
 }
@@ -655,6 +653,12 @@ document.addEventListener('click', async e=>{
  try { const r = await api('/api/auth/resend-verify', {method:'POST', body:{}}); toast(r.message); }
  catch (err) { toast(err.message); }
  b.disabled = false; b.textContent = old;
+});
+document.addEventListener('click', async e=>{
+ const b = e.target.closest('[data-verify-self]'); if (!b) return;
+ b.disabled = true; const old = b.textContent; b.textContent = 'Vérification…';
+ try { const r = await api('/api/auth/verify-self', {method:'POST', body:{}}); toast(r.message); await refreshMe(); route(); }
+ catch (err) { toast(err.message); b.disabled = false; b.textContent = old; }
 });
 document.addEventListener('click', e=>{ if (e.target.closest('#mainnav a')){ $('#mainnav').classList.remove('open'); burgerBtn.setAttribute('aria-expanded','false'); } });
 /* Six têtes de corbeau : à chaque changement de page, trois corbeaux sortent
