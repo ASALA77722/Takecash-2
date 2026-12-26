@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS users(
  total_earned_cents INTEGER NOT NULL DEFAULT 0, bonus_total_cents INTEGER NOT NULL DEFAULT 0,
  created_at INTEGER NOT NULL, last_login_at INTEGER DEFAULT 0,
  login_fail_count INTEGER NOT NULL DEFAULT 0, login_fail_first INTEGER NOT NULL DEFAULT 0, login_locked_until INTEGER NOT NULL DEFAULT 0,
- totp_secret TEXT DEFAULT '', totp_enabled INTEGER NOT NULL DEFAULT 0, backup_codes TEXT DEFAULT '');
+ totp_secret TEXT DEFAULT '', totp_enabled INTEGER NOT NULL DEFAULT 0, backup_codes TEXT DEFAULT '',
+ terms_version TEXT DEFAULT '', terms_accepted_at INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS providers(
  id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
@@ -107,6 +108,8 @@ CREATE TABLE IF NOT EXISTS audit_logs(
   if (!userCols.includes('totp_secret')) db.exec("ALTER TABLE users ADD COLUMN totp_secret TEXT DEFAULT ''");
   if (!userCols.includes('totp_enabled')) db.exec("ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0");
   if (!userCols.includes('backup_codes')) db.exec("ALTER TABLE users ADD COLUMN backup_codes TEXT DEFAULT ''");
+  if (!userCols.includes('terms_version')) db.exec("ALTER TABLE users ADD COLUMN terms_version TEXT DEFAULT ''");
+  if (!userCols.includes('terms_accepted_at')) db.exec("ALTER TABLE users ADD COLUMN terms_accepted_at INTEGER DEFAULT 0");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_provider ON users(provider, provider_id) WHERE provider<>''");
   const auditCols = db.prepare("PRAGMA table_info(audit_logs)").all().map(c => c.name);
   if (!auditCols.includes('entry_hash')) db.exec("ALTER TABLE audit_logs ADD COLUMN entry_hash TEXT DEFAULT ''");
@@ -612,7 +615,7 @@ function clearSessionCookie(res, req) { res.setHeader('Set-Cookie', sessionCooki
 const DUMMY_HASH = hashPw('ravencash-temps-constant');
 const pubUser = (u) => u && ({ id: u.id, email: u.email, name: u.name, dob: u.dob, age: Math.max(0, ageOf(u.dob)), role: u.role, status: u.status, email_verified: !!u.email_verified,
   balance_cents: u.balance_cents, pending_cents: u.pending_cents, total_earned_cents: (u.total_earned_cents || 0) + (u.bonus_total_cents || 0), bonus_total_cents: u.bonus_total_cents, flagged: u.flagged,
-  referral_code: u.referral_code || '', referred_by: u.referred_by || 0, provider: u.provider || '', totp_enabled: !!u.totp_enabled });
+  referral_code: u.referral_code || '', referred_by: u.referred_by || 0, provider: u.provider || '', totp_enabled: !!u.totp_enabled, terms_version: u.terms_version || '', terms_accepted_at: u.terms_accepted_at || 0 });
 const applyMacros = (url, uid, ext) => (url || '').replaceAll('{user_id}', String(uid)).replaceAll('{subid}', String(uid)).replaceAll('{external_id}', String(ext || '')).replaceAll('{click_id}', String(ext || ''));
 const totalPoints = (uid) => db.prepare("SELECT COALESCE(SUM(points),0) p FROM conversions WHERE user_id=? AND status='validated'").get(uid).p;
 function palierInfo(userId) {
@@ -674,10 +677,12 @@ async function oauthProfile(pr, code, redirectUri, params) {
   if (pr === 'google') return { sub: String(uj.sub), email: (uj.email || '').toLowerCase(), emailVerified: uj.email_verified === true, name: uj.name || '' };
   return { sub: String(uj.id), email: (uj.email || '').toLowerCase(), emailVerified: uj.verified === true, name: uj.global_name || uj.username || '' };
 }
+const LEGAL_VERSION = '24 décembre 2026'; /* version des textes légaux acceptés à l'inscription (preuve datée conservée en base) */
 function publicSettings() {
   return { withdraw_min_cents: +getSetting('withdraw_min_cents', 500), withdraw_methods: getSetting('withdraw_methods', 'PayPal,Virement bancaire').split(',').map(s => s.trim()).filter(Boolean),
     bonus_weekly: [1, 2, 3].map(i => +getSetting('bonus_weekly_' + i, 0)), bonus_monthly: [1, 2, 3].map(i => +getSetting('bonus_monthly_' + i, 0)), require_verified: getSetting('require_verified', '0') === '1', mail_configured: mailConfigured(), palier_points: +getSetting('palier_points', 550000),
     oauth: { google: oauthConfigured('google'), discord: oauthConfigured('discord') },
+    legal_version: LEGAL_VERSION,
     legal_editor: getSetting('legal_editor', ''), legal_address: getSetting('legal_address', ''), legal_email: getSetting('legal_email', ''), legal_host: getSetting('legal_host', '') };
 }
 
@@ -774,8 +779,8 @@ async function api(req, res, url) {
     const refCode = freshRefCode();
     const refInput = str(body.referral_code || body.ref || body.code, 32).trim().toUpperCase();
     const parrainRow = refInput ? db.prepare('SELECT id FROM users WHERE referral_code=?').get(refInput) : null;
-    const id = db.prepare('INSERT INTO users(email,password_hash,name,dob,role,verify_token,verify_expires,signup_ip,device_id,flagged,referral_code,referred_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(email, hashPw(password), name || 'Utilisateur', dob, role, sha(token), now() + 48 * 3600e3, ip, device_id, flagged, refCode, parrainRow ? parrainRow.id : 0, now()).lastInsertRowid;
+    const id = db.prepare('INSERT INTO users(email,password_hash,name,dob,role,verify_token,verify_expires,signup_ip,device_id,flagged,referral_code,referred_by,created_at,terms_version,terms_accepted_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(email, hashPw(password), name || 'Utilisateur', dob, role, sha(token), now() + 48 * 3600e3, ip, device_id, flagged, refCode, parrainRow ? parrainRow.id : 0, now(), LEGAL_VERSION, now()).lastInsertRowid;
     const sessionToken = makeSession(res, id, req);
     notify(id, 'Bienvenue sur RavenCash', 'Vérifiez votre email pour activer les récompenses.');
     let mailSent = false;

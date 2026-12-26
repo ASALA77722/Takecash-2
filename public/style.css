@@ -408,3 +408,10 @@ nav#mainnav a.btn:hover{color:#0c0e11}
   #splash,#splash.done .splash-inner{transition:opacity .12s ease}
 }
 .hidden{display:none!important}
+.legal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.74);z-index:1000;display:flex;align-items:flex-start;justify-content:center;padding:16px;overflow-y:auto}
+.legal-box{max-width:780px;width:100%;margin:2vh auto 4vh;padding:22px}
+.legal-body{line-height:1.65;font-size:14.5px}
+.legal-body h3{margin:18px 0 6px;font-size:16px}
+.legal-body p{margin:0 0 10px}
+.legal-body ul{margin:4px 0 12px 18px}
+.legal-body li{margin-bottom:4px}

@@ -711,3 +711,24 @@ test('R2 : 2FA TOTP admin, chaîne d’audit, security.txt, CSP production', asy
     assert.equal(r.body.user.totp_enabled, false, '2FA désactivée');
   } finally { proc.kill(); }
 });
+
+test('pack juridique : CGU « donations », version publique, preuve d’acceptation datée', async () => {
+  const { proc, base } = await startServer(3206);
+  try {
+    const pub = await req(base, '/api/public');
+    assert.equal(pub.body.settings.legal_version, '24 décembre 2026', 'version légale exposée publiquement');
+    const appJs = await (await fetch(base + '/app.js')).text();
+    assert.match(appJs, /donations volontaires/i, 'les gains sont définis comme des donations dans les CGU');
+    assert.match(appJs, /Aucun droit acquis|aucun droit sur une somme/i, 'clause aucun droit acquis avant versement');
+    assert.match(appJs, /openLegal\(/, 'lecture des textes en modale à l’inscription');
+    let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Sans Accord', email: 'sans-accord@test.fr', password: 'RecetteForte42!', dob: '1995-01-01', accept_terms: false } });
+    assert.equal(r.status, 400, 'inscription sans acceptation refusée : ' + JSON.stringify(r.body));
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Juridique', email: 'juridique@test.fr', password: 'RecetteForte42!', dob: '1995-01-01', accept_terms: true } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const tok = r.body.token;
+    const ex = await req(base, '/api/account/export', { token: tok });
+    assert.equal(ex.status, 200);
+    assert.equal(ex.body.user.terms_version, '24 décembre 2026');
+    assert.ok(ex.body.user.terms_accepted_at > 1000000000000, 'date d’acceptation conservée : ' + ex.body.user.terms_accepted_at);
+  } finally { proc.kill(); }
+});

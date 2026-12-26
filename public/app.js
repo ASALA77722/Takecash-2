@@ -226,26 +226,181 @@ async function vCollective(){
    } catch {}
  }, 15000);
 }
-function legalPages(){
- const pages = {
- mentions:['Mentions légales',`<p><strong>Éditeur :</strong> RavenCash, exploitée par l'administrateur du site. Les coordonnées de l'éditeur et de l'hébergeur doivent être publiées ici avant toute exploitation commerciale.</p><p>RavenCash ne présente que des missions de partenaires réellement intégrés par l'administrateur. Aucune récompense n'est créditée sans validation vérifiée du partenaire, et aucun paiement n'est promis sans couverture de trésorerie.</p>`],
- confidentialite:['Politique de confidentialité',`<p>RavenCash collecte uniquement les données nécessaires au fonctionnement du service : email, pseudonyme, date de naissance (vérification de l'âge 16+), historique des missions et des transactions.</p><p>Les mots de passe sont stockés hachés (scrypt). Les données ne sont jamais vendues. Conformément au RGPD, vous disposez d'un droit d'accès, de rectification et de suppression : export de vos données et suppression du compte sont disponibles en libre-service depuis votre profil, et l'assistance peut aussi traiter vos demandes.</p>`],
- cgu:[`Conditions d'utilisation`, `<p><strong>1. Accès :</strong> RavenCash est réservé aux personnes âgées de 16 ans et plus. Un seul compte par personne est autorisé ; les comptes multiples frauduleux peuvent être suspendus.</p><p><strong>2. Missions :</strong> l'utilisateur réalise une mission proposée par un partenaire. La récompense n'est due qu'après validation vérifiée auprès du fournisseur. Aucune récompense n'est créditée sur la seule déclaration de l'utilisateur, et les doubles crédits sont impossibles (identifiant externe unique).</p><p><strong>3. Revenus et trésorerie :</strong> les partenaires versent leurs revenus publicitaires à RavenCash, qui paie les utilisateurs. Un crédit peut être différé si la trésorerie est temporairement insuffisante — il reste dû.</p><p><strong>4. Classement :</strong> gratuit, sans mise ni paiement. Les bonus du podium sont supplémentaires et n'affectent pas les récompenses de missions.</p><p><strong>5. Retraits :</strong> seuil minimum et moyens de paiement affichés dans le portefeuille. RavenCash se réserve le droit de vérifier l'identité et de refuser les demandes frauduleuses (montant recrédité en cas de refus).</p><p><strong>6. Paiements :</strong> les retraits sont exécutés par l'exploitant (PayPal ou virement) après vérification de la demande, puis marqués comme payés dans l'historique de l'utilisateur.</p>`],
- };
- return pages;
+/* ---------- Textes légaux (versionnés, lisibles en page et en fenêtre modale) ---------- */
+function legalField(st, key){
+ const v = String((st && st[key]) || '').trim();
+ return v ? esc(v) : '<span class="muted">(coordonnées à compléter par l\u2019exploitant dans Administration → Paramètres)</span>';
+}
+async function legalHtml(key){
+ let st = {}; try { st = (await getPublic()).settings || {}; } catch {}
+ const lv = esc(st.legal_version || '24 décembre 2026');
+ const contact = String(st.legal_email || '').trim() ? esc(st.legal_email) : 'l\u2019adresse de contact indiquée dans les mentions légales';
+ if (key === 'mentions') return { title: 'Mentions légales', html: `
+  <h3>Éditeur du site</h3>
+  <p><strong>Nom / dénomination :</strong> ${legalField(st, 'legal_editor')}</p>
+  <p><strong>Adresse :</strong> ${legalField(st, 'legal_address')}</p>
+  <p><strong>Contact :</strong> ${legalField(st, 'legal_email')}</p>
+  <p><strong>Directeur de la publication :</strong> ${legalField(st, 'legal_editor')}</p>
+  <h3>Hébergement</h3>
+  <p>Le site RavenCash est hébergé par : ${legalField(st, 'legal_host')}</p>
+  <h3>Objet du site</h3>
+  <p>RavenCash est une plateforme gratuite de missions proposées par des partenaires tiers, sur laquelle les utilisateurs cumulent des points et participent à des classements. Les sommes versées aux utilisateurs constituent des <strong>donations volontaires et discrétionnaires</strong> de l\u2019éditeur, dans les conditions définies par les <a href="#/cgu">conditions d\u2019utilisation</a>. Aucune somme n\u2019est garantie.</p>
+  <h3>Propriété intellectuelle</h3>
+  <p>L\u2019ensemble du site (marque RavenCash, logo, textes, interfaces, éléments graphiques et code) est la propriété exclusive de l\u2019éditeur, sauf droits des partenaires sur leurs propres offres. Toute reproduction, représentation ou modification, totale ou partielle, sans autorisation écrite préalable de l\u2019éditeur est interdite.</p>
+  <h3>Données personnelles</h3>
+  <p>Le traitement de vos données personnelles est décrit dans la <a href="#/confidentialite">politique de confidentialité</a>, qui fait partie intégrante des présentes mentions.</p>
+  <h3>Conditions d\u2019utilisation</h3>
+  <p>L\u2019accès et l\u2019utilisation du site sont régis par les <a href="#/cgu">conditions d\u2019utilisation</a> (version du ${lv}).</p>` };
+ if (key === 'confidentialite') return { title: 'Politique de confidentialité', html: `
+  <p class="muted small">Version du ${lv}. Cette politique décrit les données collectées par RavenCash, leur utilisation et vos droits, conformément au Règlement (UE) 2016/679 (RGPD).</p>
+  <h3>1. Responsable du traitement</h3>
+  <p>L\u2019éditeur de RavenCash est responsable du traitement de vos données personnelles. Pour toute question relative à vos données : ${contact} ou via la page d\u2019assistance.</p>
+  <h3>2. Données collectées</h3>
+  <ul>
+  <li><strong>Inscription et connexion :</strong> nom ou pseudo, adresse email, date de naissance (contrôle des 16 ans et plus). Votre mot de passe n\u2019est jamais conservé en clair : il est stocké uniquement sous forme hachée (scrypt).</li>
+  <li><strong>Connexion sociale</strong> (si vous choisissez Google ou Discord) : identifiant fourni par le prestataire et, selon vos paramètres chez ce prestataire, votre nom et votre adresse email.</li>
+  <li><strong>Utilisation du Service :</strong> missions réalisées, points, transactions, historique du portefeuille, demandes de retrait et coordonnées de paiement que vous fournissez, messages échangés avec l\u2019assistance.</li>
+  <li><strong>Sécurité et anti-fraude :</strong> adresse IP de connexion et d\u2019inscription, identifiant technique de votre appareil, journaux d\u2019actions sensibles.</li>
+  <li><strong>Traceurs :</strong> un jeton de session (cookie et stockage local de votre navigateur), strictement nécessaire au fonctionnement du Service. RavenCash ne dépose aucun cookie publicitaire.</li>
+  </ul>
+  <h3>3. Finalités et fondements juridiques</h3>
+  <ul>
+  <li><strong>Exécution du contrat :</strong> création et gestion de votre compte, suivi des points, classements, traitement des retraits.</li>
+  <li><strong>Intérêt légitime :</strong> sécurité du Service, prévention de la fraude et des abus, bon fonctionnement des classements.</li>
+  <li><strong>Obligations légales :</strong> conservation des preuves d\u2019acceptation des conditions, obligations comptables et de sécurité.</li>
+  </ul>
+  <h3>4. Destinataires</h3>
+  <p>Vos données sont accessibles uniquement : à l\u2019éditeur et à l\u2019hébergeur technique du site ; au prestataire d\u2019envoi d\u2019emails (vérification de votre adresse, réinitialisation du mot de passe) ; à Google ou Discord, uniquement si vous utilisez la connexion sociale ; aux partenaires de missions, qui reçoivent un identifiant technique afin de valider vos missions ; et, sur réquisition légale, aux autorités compétentes. <strong>Vos données ne sont jamais vendues ni cédées à des fins marketing.</strong></p>
+  <h3>5. Transferts hors Union européenne</h3>
+  <p>Si vous utilisez la connexion sociale, certaines données peuvent être transférées aux États-Unis par Google ou Discord. En choisissant cette fonctionnalité, vous acceptez ce transfert.</p>
+  <h3>6. Durées de conservation</h3>
+  <ul>
+  <li>Données du compte : conservées tant que votre compte est actif, puis supprimées dans un délai raisonnable après la suppression du compte, hors obligations légales de conservation (notamment pièces comptables et preuve de votre acceptation des conditions d\u2019utilisation).</li>
+  <li>Jetons temporaires (vérification d\u2019email, réinitialisation de mot de passe) : valables quelques heures à 48 heures maximum, puis invalidés.</li>
+  <li>Journaux de sécurité : conservés pendant une durée limitée aux fins de protection du Service.</li>
+  </ul>
+  <h3>7. Sécurité</h3>
+  <p>RavenCash applique des mesures adaptées : hachage des mots de passe et des jetons de session, connexions chiffrées (HTTPS) en production, limitation des tentatives de connexion, verrouillage des comptes après échecs répétés, journal d\u2019audit des actions sensibles.</p>
+  <h3>8. Vos droits</h3>
+  <p>Conformément au RGPD, vous disposez d\u2019un droit d\u2019accès, de rectification, d\u2019effacement, de limitation, d\u2019opposition et de portabilité. L\u2019export complet de vos données et la suppression de votre compte sont disponibles en libre-service depuis votre profil ; vous pouvez aussi exercer vos droits en écrivant à ${contact}. Toute réclamation peut être adressée à la Commission nationale de l\u2019informatique et des libertés (CNIL) — www.cnil.fr.</p>
+  <h3>9. Mineurs</h3>
+  <p>Le Service est réservé aux personnes de 16 ans et plus. Aucune donnée n\u2019est sciemment collectée auprès d\u2019une personne de moins de 16 ans ; tout compte découvert comme tel est supprimé.</p>
+  <h3>10. Évolution de la politique</h3>
+  <p>Cette politique est versionnée et datée. La version en vigueur est celle consultable sur le site ; il est recommandé de la consulter régulièrement.</p>
+  <p class="muted small">Politique de confidentialité de RavenCash — version du ${lv}. Contact pour vos données : ${contact}.</p>` };
+ return { title: 'Conditions d\u2019utilisation', html: `
+  <p class="muted small">Version du ${lv} — En créant un compte ou en utilisant RavenCash, vous acceptez l\u2019intégralité des présentes conditions. Si vous n\u2019acceptez pas ces conditions, ne créez pas de compte et n\u2019utilisez pas le service.</p>
+  <h3>Article 1 — Objet et définitions</h3>
+  <p>RavenCash est une plateforme en ligne gratuite qui permet à ses utilisateurs de réaliser des missions proposées par des partenaires tiers, de cumuler des points, de participer à des classements et, lorsque les conditions définies à l\u2019article 8 sont réunies, de recevoir des sommes versées par l\u2019éditeur à titre de donations.</p>
+  <ul>
+  <li><strong>« Service »</strong> : la plateforme RavenCash et l\u2019ensemble de ses fonctionnalités.</li>
+  <li><strong>« Utilisateur »</strong> : toute personne inscrite sur le Service.</li>
+  <li><strong>« Points »</strong> : unités de mesure de l\u2019activité validée, sans valeur monétaire propre.</li>
+  <li><strong>« Gains »</strong> : sommes éventuellement versées à l\u2019Utilisateur à titre de donation (article 8).</li>
+  <li><strong>« Partenaire »</strong> : tiers fournissant des offres ou des missions diffusées sur le Service.</li>
+  </ul>
+  <h3>Article 2 — Accès et inscription</h3>
+  <ul>
+  <li>Le Service est réservé aux personnes âgées de <strong>16 ans révolus</strong> au jour de l\u2019inscription. Les utilisateurs de moins de 18 ans déclarent disposer de l\u2019autorisation de leurs représentants légaux.</li>
+  <li>L\u2019inscription est gratuite et suppose la fourniture d\u2019informations exactes et à jour, notamment une adresse email valide. La vérification de l\u2019email par le lien envoyé est obligatoire pour accéder aux missions.</li>
+  <li><strong>Un seul compte par personne.</strong> La création de comptes multiples, sous quelque forme que ce soit, est interdite et peut entraîner la suspension ou la clôture des comptes concernés ainsi que la perte des Gains non encore versés.</li>
+  <li>En cochant la case d\u2019acceptation lors de l\u2019inscription, l\u2019Utilisateur reconnaît avoir lu les présentes conditions et la politique de confidentialité ; la version acceptée et la date d\u2019acceptation sont conservées par l\u2019éditeur.</li>
+  </ul>
+  <h3>Article 3 — Compte, identifiants et sécurité</h3>
+  <ul>
+  <li>L\u2019Utilisateur est seul responsable de la confidentialité de son mot de passe et de toute utilisation de son compte. Toute action effectuée depuis le compte est réputée accomplie par son titulaire.</li>
+  <li>L\u2019Utilisateur s\u2019engage à signaler sans délai, via l\u2019assistance, toute utilisation non autorisée de son compte dont il aurait connaissance.</li>
+  <li>L\u2019éditeur ne peut être tenu responsable des conséquences d\u2019une utilisation du compte par un tiers résultant d\u2019une divulgation ou d\u2019une négligence de l\u2019Utilisateur.</li>
+  </ul>
+  <h3>Article 4 — Description du service</h3>
+  <p>Le Service met à disposition des offres de Partenaires, un suivi des points, des classements hebdomadaires et mensuels, un objectif collectif, un système de parrainage et un portefeuille permettant de demander le versement des Gains. Le contenu du Service (missions, partenaires, barèmes, fonctionnalités) peut évoluer à tout moment, sans préavis.</p>
+  <h3>Article 5 — Missions et offres des partenaires</h3>
+  <ul>
+  <li>Chaque mission est soumise aux conditions propres du Partenaire concerné, dont l\u2019Utilisateur doit prendre connaissance avant de la réaliser.</li>
+  <li>La validation d\u2019une mission est décidée par le Partenaire (ou son système de suivi). RavenCash ne garantit ni l\u2019obtention, ni le maintien d\u2019une validation. Aucun crédit n\u2019est accordé sur la seule déclaration de l\u2019Utilisateur : seule la validation vérifiée auprès du Partenaire fait foi.</li>
+  <li>Une validation peut être annulée ou reversée à tout moment par le Partenaire ou par l\u2019éditeur (annulation commerciale, erreur de suivi, fraude détectée…), entraînant le retrait des points et des Gains correspondants.</li>
+  <li>L\u2019éditeur n\u2019est pas responsable des offres, produits, services, conditions ou pratiques des Partenaires, ni des conséquences de leur utilisation.</li>
+  </ul>
+  <h3>Article 6 — Points et classements</h3>
+  <ul>
+  <li>Les points mesurent l\u2019activité validée de l\u2019Utilisateur. Ils n\u2019ont aucune valeur monétaire, ne peuvent être ni cédés, ni vendus, ni échangés, et ne donnent lieu à aucun taux de conversion garanti.</li>
+  <li>Les classements sont établis sur la base des points validés de la période concernée. En cas d\u2019égalité, l\u2019éditeur départage les ex æquo à sa seule appréciation. Toute erreur manifeste peut être corrigée à tout moment.</li>
+  <li>La participation aux classements et à l\u2019objectif collectif est entièrement gratuite et ne requiert aucune mise de la part de l\u2019Utilisateur.</li>
+  </ul>
+  <h3>Article 7 — Portefeuille et demandes de retrait</h3>
+  <ul>
+  <li>Les demandes de versement s\u2019effectuent depuis le portefeuille, dans la limite des moyens de paiement proposés par l\u2019éditeur (par exemple PayPal ou virement) et sous réserve d\u2019atteindre le seuil minimum affiché.</li>
+  <li>L\u2019Utilisateur garantit l\u2019exactitude des coordonnées de paiement fournies. Toute erreur de saisie est de son exclusive responsabilité.</li>
+  <li>Les délais de traitement sont donnés à titre indicatif et ne constituent pas un engagement ferme.</li>
+  <li>Une demande peut être différée, réduite ou refusée, notamment en cas de fraude ou de suspicion de fraude, de compte non conforme, ou de vérifications en cours.</li>
+  </ul>
+  <h3>Article 8 — Nature des Gains : donations volontaires sans obligation</h3>
+  <ul>
+  <li><strong>8.1 Donations.</strong> Les sommes versées aux Utilisateurs (gains liés aux missions, bonus de classement, primes d\u2019objectif collectif ou de palier, bonus de parrainage) constituent des <strong>donations volontaires, gracieuses et entièrement discrétionnaires</strong> consenties par l\u2019éditeur. Elles ne constituent ni un salaire, ni une rémunération, ni un revenu garanti, ni la contrepartie d\u2019un travail ou d\u2019un service fourni à l\u2019éditeur ou aux Partenaires.</li>
+  <li><strong>8.2 Aucune obligation.</strong> L\u2019éditeur n\u2019est jamais tenu de verser la moindre somme. L\u2019existence, le montant et les modalités de chaque donation relèvent de sa seule et entière appréciation. Aucun montant affiché sur le Service ne vaut promesse de paiement.</li>
+  <li><strong>8.3 Aucun droit acquis.</strong> Aucun droit sur une somme n\u2019est acquis avant son versement effectif et définitif sur le moyen de paiement de l\u2019Utilisateur. Le solde du portefeuille, les points et les Gains « en attente » ne constituent qu\u2019une information indicative, sans valeur d\u2019engagement.</li>
+  <li><strong>8.4 Modification libre.</strong> L\u2019éditeur peut à tout moment, sans préavis, sans justification ni indemnité, modifier, suspendre ou supprimer tout ou partie du système de Gains, des barèmes, des seuils et des récompenses.</li>
+  <li><strong>8.5 Aucune relation de travail.</strong> L\u2019utilisation du Service est libre et facultative. Aucun lien de subordination, aucun contrat de travail, de stage ou de prestation de services ne lie l\u2019Utilisateur à l\u2019éditeur ni aux Partenaires. L\u2019Utilisateur agit à sa seule discrétion et sous sa seule responsabilité.</li>
+  <li><strong>8.6 Conditions de versement.</strong> Tout versement suppose des conditions cumulatives vérifiées par l\u2019éditeur : compte actif et conforme, email vérifié lorsque requis, seuil atteint, coordonnées de paiement valides et absence de fraude ou de litige. Le versement peut être différé, réduit ou refusé si ces conditions ne sont pas réunies.</li>
+  <li><strong>8.7 Corrections et compensations.</strong> En cas d\u2019annulation d\u2019une validation par un Partenaire, d\u2019erreur de calcul ou de suivi, l\u2019éditeur peut corriger les points, annuler les Gains correspondants et les compenser avec les donations ultérieures.</li>
+  <li><strong>8.8 Fiscalité.</strong> Toute somme reçue relève de la situation fiscale personnelle de l\u2019Utilisateur, à qui il appartient de procéder aux déclarations requises. L\u2019éditeur n\u2019assure aucun conseil fiscal et ne prélève aucune charge, sauf obligation légale contraire.</li>
+  </ul>
+  <h3>Article 9 — Interdictions, fraude et abus</h3>
+  <p>L\u2019Utilisateur s\u2019interdit notamment : de fournir de fausses informations ou d\u2019usurper l\u2019identité d\u2019un tiers ; de créer ou d\u2019utiliser plusieurs comptes ; de recourir à des bots, scripts ou tout moyen d\u2019automatisation ; de contourner les vérifications (email, âge, validations des Partenaires) ; de dissimuler son identité ou sa localisation dans un but frauduleux ; de manipuler les classements ; de céder ou de vendre son compte ; d\u2019adopter tout comportement portant atteinte au Service, aux Partenaires ou aux autres utilisateurs.</p>
+  <p>En cas de manquement, de fraude ou de simple suspicion sérieuse, l\u2019éditeur peut, à sa seule appréciation et sans indemnité : annuler les points et les Gains (y compris non encore versés), geler les versements le temps des vérifications, suspendre ou clôturer le compte, et refuser tout versement ultérieur. Les preuves recueillies peuvent être conservées et, le cas échéant, transmises aux Partenaires concernés ou aux autorités compétentes.</p>
+  <h3>Article 10 — Suspension et clôture du compte</h3>
+  <ul>
+  <li>L\u2019Utilisateur peut supprimer son compte à tout moment depuis son profil. Cette suppression entraîne la perte définitive des points et des Gains non encore versés.</li>
+  <li>L\u2019éditeur peut suspendre ou clôturer un compte à tout moment, notamment en cas de manquement aux présentes conditions, de fraude ou de suspicion de fraude, d\u2019inactivité prolongée, de demande d\u2019un Partenaire ou d\u2019une autorité, ou pour des raisons techniques ou commerciales.</li>
+  <li>La clôture met fin à l\u2019accès au Service. Les donations déjà versées de manière définitive demeurent acquises, sous réserve des suites légales en cas de fraude.</li>
+  </ul>
+  <h3>Article 11 — Propriété intellectuelle</h3>
+  <p>Le Service, la marque RavenCash, les logos, textes, interfaces et éléments graphiques sont la propriété exclusive de l\u2019éditeur, sauf droits des Partenaires sur leurs propres offres. Toute reproduction ou utilisation sans autorisation écrite préalable est interdite. L\u2019Utilisateur accorde à l\u2019éditeur la licence nécessaire pour héberger et afficher les contenus qu\u2019il publie (pseudo, messages d\u2019assistance) aux fins du fonctionnement du Service.</p>
+  <h3>Article 12 — Disponibilité du service</h3>
+  <p>L\u2019éditeur s\u2019efforce d\u2019assurer la disponibilité du Service, sans garantie de continuité : des interruptions peuvent survenir (maintenance, mise à jour, incident technique, force majeure). Aucune garantie n\u2019est donnée quant à la disponibilité des missions, des Partenaires ou des fonctionnalités. Des sauvegardes sont réalisées avec un soin raisonnable, sans garantie de restauration.</p>
+  <h3>Article 13 — Responsabilité et limitation de responsabilité</h3>
+  <ul>
+  <li>L\u2019éditeur n\u2019est pas responsable : des offres et pratiques des Partenaires ; des décisions de validation ou d\u2019annulation des Partenaires ; des interruptions du Service ; ni d\u2019aucun manque à gagner ou gain espéré — les Gains étant des donations discrétionnaires, aucun revenu perdu ne peut être invoqué à ce titre.</li>
+  <li>Dans les limites permises par la loi, la responsabilité de l\u2019éditeur est plafonnée au montant total des donations définitivement versées à l\u2019Utilisateur, et exclut les dommages indirects (perte de chance, de revenu, de données…).</li>
+  <li>L\u2019Utilisateur est seul responsable de son activité, du respect des conditions des Partenaires, de ses obligations fiscales et du respect de la loi applicable dans son pays de résidence. L\u2019utilisation du Service est interdite si elle est contraire à cette loi.</li>
+  <li>L\u2019éditeur ne saurait être tenu responsable en cas de force majeure.</li>
+  </ul>
+  <h3>Article 14 — Données personnelles et cookies</h3>
+  <p>Le traitement des données personnelles et l\u2019utilisation des traceurs sont décrits dans la <a href="#/confidentialite">politique de confidentialité</a>, qui fait partie intégrante des présentes conditions.</p>
+  <h3>Article 15 — Réclamations</h3>
+  <p>Les réclamations ou questions relatives au Service peuvent être adressées via la page d\u2019assistance. L\u2019éditeur s\u2019efforce d\u2019y répondre dans un délai raisonnable, sans que ce délai constitue un engagement ferme.</p>
+  <h3>Article 16 — Évolution des conditions</h3>
+  <p>Les présentes conditions sont versionnées et datées ; la version en vigueur est celle consultable sur le site. L\u2019éditeur peut les modifier à tout moment ; la poursuite de l\u2019utilisation du Service après modification vaut acceptation de la nouvelle version. Il est recommandé de consulter régulièrement cette page.</p>
+  <h3>Article 17 — Droit applicable et juridiction</h3>
+  <p>Les présentes conditions sont régies par le droit français. À défaut de résolution amiable, tout litige relève des tribunaux français compétents, sous réserve des règles légales de compétence applicables aux consommateurs.</p>
+  <h3>Article 18 — Dispositions générales</h3>
+  <ul>
+  <li>Si une clause est jugée invalide, les autres clauses demeurent pleinement applicables.</li>
+  <li>Le fait pour l\u2019éditeur de ne pas se prévaloir d\u2019un manquement ne vaut pas renonciation à s\u2019en prévaloir ultérieurement.</li>
+  <li>Le compte est personnel et incessible ; toute cession sans accord écrit de l\u2019éditeur est interdite.</li>
+  <li>En cas de contradiction entre un résumé, une page d\u2019aide ou un affichage du Service et les présentes conditions, ces dernières prévalent.</li>
+  </ul>
+  <p class="muted small">Conditions d\u2019utilisation de RavenCash — version du ${lv}.</p>` };
 }
 async function vLegal(key){
- const p = legalPages()[key];
- if (key === 'mentions'){
-   let st = {}; try { st = (await getPublic()).settings || {}; } catch {}
-   const line = (label, val) => `<p><strong>${label} :</strong> ${val && String(val).trim() ? esc(val) : '<span class="muted">(coordonnées à publier par l\u2019exploitant dans Administration → Paramètres avant ouverture commerciale)</span>'}</p>`;
-   $('#app').innerHTML = `<h1>${p[0]}</h1><div class="card" style="line-height:1.65">${line('Éditeur', st.legal_editor)}${line('Adresse', st.legal_address)}${line('Contact', st.legal_email)}${line('Hébergeur', st.legal_host)}<p>RavenCash ne présente que des missions de partenaires réellement intégrés par l'administrateur. Aucune récompense n'est créditée sans validation vérifiée du partenaire, et aucun paiement n'est promis sans couverture de trésorerie.</p></div>`;
-   return;
- }
- let extra = '';
- if (key === 'confidentialite'){ try { const st = (await getPublic()).settings || {}; if (st.legal_email) extra = `<p>Contact pour vos droits : <strong>${esc(st.legal_email)}</strong>.</p>`; } catch {} }
- $('#app').innerHTML = `<h1>${p[0]}</h1><div class="card" style="line-height:1.65">${p[1]}${extra}</div>`;
+ const r = await legalHtml(key);
+ $('#app').innerHTML = `<h1>${esc(r.title)}</h1><div class="card legal-body">${r.html}</div>`;
 }
+function openLegal(key){
+ if (document.getElementById('legalOverlay')) return;
+ const ov = document.createElement('div');
+ ov.className = 'legal-overlay'; ov.id = 'legalOverlay';
+ ov.innerHTML = `<div class="legal-box card"><div class="rowflex" style="justify-content:space-between;align-items:center"><h2 style="margin:0">📄 Chargement…</h2><button class="btn sm ghost" type="button">✖ Fermer</button></div><p class="muted">Chargement du texte…</p></div>`;
+ document.body.appendChild(ov); document.body.style.overflow = 'hidden';
+ ov.addEventListener('click', e => { if (e.target === ov) closeLegal(); });
+ ov.querySelector('button').onclick = closeLegal;
+ legalHtml(key).then(({ title, html }) => {
+  const box = ov.querySelector('.legal-box'); if (!box) return;
+  box.innerHTML = `<div class="rowflex" style="justify-content:space-between;align-items:center"><h2 style="margin:0">📄 ${esc(title)}</h2><button class="btn sm ghost" type="button">✖ Fermer</button></div><div class="legal-body">${html}</div><p style="text-align:center;margin:16px 0 2px"><button class="btn" type="button">J\u2019ai lu — fermer</button></p>`;
+  box.querySelectorAll('button').forEach(b => b.onclick = closeLegal);
+ }).catch(() => closeLegal());
+}
+function closeLegal(){ const ov = document.getElementById('legalOverlay'); if (ov) ov.remove(); document.body.style.overflow = ''; }
 
 /* ---------- Auth ---------- */
 function oauthButtons(){
@@ -263,7 +418,8 @@ function vRegister(){
  <label>Mot de passe (12 caractères min., unique)<input name="password" type="password" required minlength="12" autocomplete="new-password"></label>
  <label>Date de naissance<input name="dob" type="date" required></label>
  <label>Code de parrainage (optionnel)<input name="referral_code" value="${esc(refInit)}" maxlength="32" placeholder="Ex. AB12CD34 — laisse vide si personne ne t'a invité" style="text-transform:uppercase"></label>
- <label style="font-weight:400"><input type="checkbox" name="accept" required style="width:auto"> J'accepte les <a href="#/cgu" target="_blank">conditions d'utilisation</a> et la <a href="#/confidentialite" target="_blank">politique de confidentialité</a></label>
+ <label style="font-weight:400"><input type="checkbox" name="accept" required style="width:auto"> J'accepte les <a href="#/cgu" onclick="event.preventDefault();openLegal('cgu')">conditions d'utilisation</a> et la <a href="#/confidentialite" onclick="event.preventDefault();openLegal('confidentialite')">politique de confidentialité</a></label>
+ <p class="muted small">📄 Lis-les attentivement avant de t’inscrire — version du ${esc((PUB && PUB.settings && PUB.settings.legal_version) || '24 décembre 2026')}.</p>
  <button class="btn" style="width:100%">S'inscrire</button></form>
  <div id="reg-result"></div>${oauthButtons()}<p class="muted small center">Déjà inscrit ? <a href="#/connexion">Se connecter</a></p></div>`;
  $('#f-reg').onsubmit = async e=>{
