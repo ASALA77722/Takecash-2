@@ -37,8 +37,10 @@ function needAuth(){ if (!ME) { location.hash = '#/connexion'; return true; } re
 function verifyBanner(){
  if (!ME || ME.email_verified) return '';
  if (!SETTINGS.mail_configured) {
-   const hint = ME.role === 'admin' ? ' Pour les autres comptes : Administration → Utilisateurs → « Vérifier l’email (manuel) ».' : '';
-   return `<div class="alert warn">📧 <strong>Email non vérifié</strong> — clique sur le bouton pour débloquer les missions.${hint}<button class="btn sm" data-verify-self style="margin-left:8px">✅ Vérifier mon email</button></div>`;
+   const hint = ME.role === 'admin'
+     ? ' Tu es admin : Administration → Utilisateurs → ton compte → « Vérifier l’email (manuel) ».'
+     : ' En attendant, l’administration peut vérifier ton compte manuellement.';
+   return `<div class="alert warn">📧 <strong>Email non vérifié</strong> — la messagerie n’est pas encore branchée sur le serveur : aucun email de vérification ne peut partir pour l’instant.${hint}</div>`;
  }
  return `<div class="alert warn">📧 <strong>Email non vérifié</strong>${SETTINGS.require_verified ? ' — clique le lien reçu par email pour débloquer les missions.' : ' — clique le lien reçu par email, ou renvoie-toi l’email :'}<button class="btn sm" data-resend-verify style="margin-left:8px">Renvoyer l’email</button></div>`;
 }
@@ -544,6 +546,7 @@ async function vAdmin(){
  <label>Hébergeur (nom + adresse)<input name="legal_host" maxlength="500" value="${esc(r.legal_host||'')}" placeholder="Ex. Hébergeur SAS, adresse…"></label>
  <label style="font-weight:400"><input type="checkbox" name="require_verified" style="width:auto" ${(r.require_verified===true||r.require_verified==='1')?'checked':''}> Exiger un email vérifié avant les missions (nécessite la messagerie)</label>
  <p class="small muted">Messagerie : ${d.mail_configured?' configurée (les emails de vérification/réinitialisation sont envoyés)':'️ non configurée — emails non envoyés, vérification et réinitialisation manuelles possibles par l\u2019admin'}</p>
+ <div class="rowflex"><input id="test-mail-email" type="email" placeholder="Ton email pour le test" value="${esc(ME.email||'')}"><button class="btn sm" type="button" id="btn-test-mail">📧 Envoyer un email de test</button></div><div id="test-mail-result"></div>
  <button class="btn">Enregistrer</button><div id="set-result"></div></form>
  <div class="card"><h3>Distribuer les bonus</h3><p class="muted">Versement idempotent : un bonus par utilisateur et par période, prélevé sur la trésorerie. Les missions donnent des points ; c’est le classement qui paie.</p>
  <div class="rowflex"><button class="btn gold" id="btn-bonus-weekly">Bonus hebdomadaires</button><button class="btn gold" id="btn-bonus-monthly">Bonus mensuels</button></div><div id="bonus-result"></div>
@@ -605,6 +608,7 @@ function bindAdminActions(redraw, gotoTab){ document.querySelectorAll('[data-got
  body.collective_goal_points=Math.round(+f.get('collective_goal_points')||0);
  body.collective_budget_cents=Math.round((+f.get('collective_budget_eur')||0)*100);
  try{ await api('/api/admin/settings',{method:'POST',body}); $('#set-result').innerHTML='<div class="alert">Paramètres enregistrés </div>'; }catch(err){toast(err.message)} };
+ const tm=$('#btn-test-mail'); if (tm) tm.onclick=async()=>{ tm.disabled=true; try{ const r=await api('/api/admin/test-mail',{method:'POST',body:{email:(($('#test-mail-email')||{}).value||'').trim()}}); const el=$('#test-mail-result'); if(el) el.innerHTML=`<div class="alert">${esc(r.message)}</div>`; }catch(e){ const el=$('#test-mail-result'); if(el) el.innerHTML=`<div class="alert err">${esc(e.message)}</div>`; else toast(e.message); } tm.disabled=false; };
  const bw=$('#btn-bonus-weekly'), bm=$('#btn-bonus-monthly');
  const dist=async(type)=>{ try{ const r=await api('/api/admin/distribute-bonuses',{method:'POST',body:{period_type:type}}); $('#bonus-result').innerHTML=`<div class="alert">${esc(r.message)}</div>`; }catch(e){toast(e.message)} };
  if (bw) bw.onclick=()=>dist('weekly'); if (bm) bm.onclick=()=>dist('monthly');
@@ -653,12 +657,6 @@ document.addEventListener('click', async e=>{
  try { const r = await api('/api/auth/resend-verify', {method:'POST', body:{}}); toast(r.message); }
  catch (err) { toast(err.message); }
  b.disabled = false; b.textContent = old;
-});
-document.addEventListener('click', async e=>{
- const b = e.target.closest('[data-verify-self]'); if (!b) return;
- b.disabled = true; const old = b.textContent; b.textContent = 'Vérification…';
- try { const r = await api('/api/auth/verify-self', {method:'POST', body:{}}); toast(r.message); await refreshMe(); route(); }
- catch (err) { toast(err.message); b.disabled = false; b.textContent = old; }
 });
 document.addEventListener('click', e=>{ if (e.target.closest('#mainnav a')){ $('#mainnav').classList.remove('open'); burgerBtn.setAttribute('aria-expanded','false'); } });
 /* Six têtes de corbeau : à chaque changement de page, trois corbeaux sortent

@@ -760,18 +760,6 @@ async function api(req, res, url) {
     const sent = await sendVerifyMail(user);
     return sent ? sj(200, { ok: true, message: 'Email de vérification renvoyé — vérifie ta boîte (et les indésirables).' }) : sj(503, { error: 'Envoi impossible pour le moment, réessaie plus tard.' });
   }
-  /* Sans messagerie branchée, l'utilisateur peut vérifier son propre compte en 1 clic
-     depuis son bandeau (sinon la vérification manuelle admin serait la seule porte).
-     Dès qu'une messagerie est configurée, ce raccourci se ferme : seul le lien
-     envoyé par email prouve l'adresse. */
-  if (P === '/api/auth/verify-self' && M === 'POST') {
-    if (mailConfigured()) return sj(409, { error: 'Messagerie configurée : clique le lien reçu dans ton email pour vérifier ton adresse.' });
-    if (user.email_verified) return sj(200, { ok: true, message: 'Ton email est déjà vérifié.' });
-    db.prepare("UPDATE users SET email_verified=1, verify_token='', verify_expires=0 WHERE id=?").run(user.id);
-    releaseHeldConversions(user.id);
-    notify(user.id, 'Email vérifié', 'Ton email est vérifié : les missions sont débloquées.');
-    return sj(200, { ok: true, message: 'Email vérifié ! Les missions sont débloquées 🎉' });
-  }
   if (P === '/api/change-password' && M === 'POST') {
     if (!checkPw(str(body.current), user.password_hash)) return sj(401, { error: 'Mot de passe actuel incorrect.' });
     if (str(body.password).length < 8) return sj(400, { error: 'Nouveau mot de passe : 8 caractères minimum.' });
@@ -1044,6 +1032,18 @@ async function api(req, res, url) {
       audit(user.id, 'withdrawal_' + body.action, 'w ' + id); return sj(200, { ok: true });
     }
     if (P === '/api/admin/settings' && M === 'GET') return sj(200, { settings: publicSettings(), treasury_cents: +getSetting('treasury_cents', 0), mail_configured: mailConfigured(), raw: Object.fromEntries(db.prepare('SELECT key,value FROM settings').all().map(r => [r.key, r.value])) });
+    if (P === '/api/admin/test-mail' && M === 'POST') {
+      if (!mailConfigured()) return sj(503, { error: 'Messagerie pas encore configurée : règle SMTP_HOST (ou MAIL_WEBHOOK_URL) dans les variables du serveur, puis réessaie.' });
+      const to = str(body.email, 254).trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) return sj(400, { error: 'Adresse email invalide.' });
+      if (rateLimited('test-mail:' + user.id, 5, 3600e3)) return sj(429, { error: 'Trop d’essais. Réessaie plus tard.' });
+      try {
+        const okMail = await sendMail(to, 'RavenCash — email de test', 'Bonjour,\r\n\r\nCeci est un email de test envoyé depuis l’administration RavenCash. Si tu le reçois, la messagerie est bien branchée : les emails de vérification partiront de la même façon.\r\n');
+        if (!okMail) return sj(502, { error: 'Envoi refusé par le serveur de messagerie — vérifie tes réglages SMTP.' });
+        audit(user.id, 'test_mail', to);
+        return sj(200, { ok: true, message: 'Email de test envoyé à ' + to + ' — vérifie ta boîte (et les indésirables).' });
+      } catch (e) { return sj(502, { error: 'Échec de l’envoi : ' + String(e.message || 'erreur messagerie').slice(0, 160) }); }
+    }
     if (P === '/api/admin/settings' && M === 'POST') {
       const NUMKEYS = ['treasury_cents', 'withdraw_min_cents', 'palier_points', 'palier_reward_cents', 'bonus_weekly_1', 'bonus_weekly_2', 'bonus_weekly_3', 'bonus_monthly_1', 'bonus_monthly_2', 'bonus_monthly_3', 'collective_goal_points', 'collective_budget_cents', 'referral_filleul_cents', 'referral_parrain_cents'];
       for (const k of NUMKEYS) if (body[k] !== undefined) {

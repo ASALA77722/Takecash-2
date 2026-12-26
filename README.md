@@ -49,7 +49,11 @@ Avant d'ouvrir le site au public, vérifiez chaque point :
 3. **Compte administrateur** : définissez `ADMIN_EMAIL` / `ADMIN_PASSWORD` (mot de passe long
    et unique) **avant** la première ouverture publique — sinon le premier compte inscrit
    devient administrateur. Changez tout mot de passe communiqué en clair dès la première connexion.
-4. **Messagerie réelle** : configurez SMTP ou `MAIL_WEBHOOK_URL` (voir `.env.example`) ;
+4. **Messagerie réelle** : configurez SMTP ou `MAIL_WEBHOOK_URL` (voir `.env.example`),
+   puis Administration → Paramètres → « 📧 Envoyer un email de test » pour prouver
+   l'envoi avant l'ouverture. Sans messagerie configurée, aucun email ne part et
+   aucun raccourci ne vérifie un compte : seul le lien reçu par email (ou la
+   vérification manuelle admin) valide une adresse ;
    sans messagerie, vérification email et réinitialisation de mot de passe sont impossibles
    pour les utilisateurs (l'admin garde des voies manuelles de secours). Un bot intégré
    renvoie automatiquement l'email de vérification aux comptes non vérifiés (toutes les
