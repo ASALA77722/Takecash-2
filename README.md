@@ -72,6 +72,8 @@ Avant d'ouvrir le site au public, vérifiez chaque point :
    paiement tant que vos contrats partenaires et moyens de retrait ne sont pas validés.
 7. **Tests** : lancez `npm test` (parcours complet sur base temporaire) avant chaque déploiement.
 
+Cloudflare Workers (déploiement Git, base Durable Object SQLite, assets statiques) : voir **HEBERGEMENT.md → section Cloudflare** ; test local du runtime `npm run dev:cf`, déploiement manuel `npm run deploy:cf`.
+
 Déploiement Docker : `docker build -t ravencash .` puis
 `docker run -p 3000:3000 -v ravencash-data:/app/data -e APP_URL=https://votredomaine.fr -e TRUST_PROXY=1 ravencash`.
 Production complète (application + HTTPS automatique + volume persistant) :

@@ -3,3 +3,5 @@ data.db
 data.db-*
 .env
 backups/
+.wrangler/
+.dev.vars

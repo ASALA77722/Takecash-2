@@ -7,9 +7,14 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "test": "node --test tests/smoke.test.js",
-    "backup": "node scripts/backup-db.js"
+    "backup": "node scripts/backup-db.js",
+    "dev:cf": "wrangler dev",
+    "deploy:cf": "wrangler deploy"
   },
   "engines": {
     "node": ">=22"
+  },
+  "devDependencies": {
+    "wrangler": "^4.177.0"
   }
 }

@@ -14,11 +14,43 @@ const tls = require('node:tls');
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 const TRUST_PROXY = process.env.TRUST_PROXY === '1'; // à activer uniquement derrière un proxy de confiance (HTTPS)
-const PUBLIC_DIR = path.join(__dirname, 'public');
-const DB_PATH = process.env.DATABASE_PATH || path.join(__dirname, 'data.db');
-const db = new DatabaseSync(DB_PATH);
-db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
+const ON_CLOUDFLARE = process.env.RAVENCORE_CF === '1'; // déploiement Cloudflare Workers (wrangler.toml)
+const PUBLIC_DIR = ON_CLOUDFLARE ? '' : path.join(__dirname, 'public'); // pas de __dirname dans un Worker
+const DB_PATH = process.env.DATABASE_PATH || (ON_CLOUDFLARE ? '' : path.join(__dirname, 'data.db'));
+let db = null; // Node : DatabaseSync(data.db) — Cloudflare : adaptateur Durable Object, même interface synchrone
+/* Adaptateur base Cloudflare : ctx.storage.sql (SQLite synchronisé du Durable Object)
+   expose prepare/get/all/run comme node:sqlite, donc tout le code métier est inchangé. */
+function cfDbAdapter(sql) {
+  const bind = (v) => (v === undefined ? null : v);
+  function execMulti(str) {
+    for (const part of String(str).split(';')) {
+      const t = part.trim();
+      if (!t) continue;
+      if (/^(begin|commit|rollback|savepoint|release)\b/i.test(t)) continue; // l'acteur DO sérialise les requêtes
+      if (/^pragma\b/i.test(t)) continue; // journal/foreign_keys gérés par Cloudflare
+      sql.exec(t);
+    }
+  }
+  return {
+    exec: execMulti,
+    prepare(q) {
+      return {
+        get(...params) { const rows = sql.exec(q, ...params.map(bind)).toArray(); return rows[0]; },
+        all(...params) { return sql.exec(q, ...params.map(bind)).toArray(); },
+        run(...params) {
+          const c = sql.exec(q, ...params.map(bind));
+          let lastInsertRowid = null;
+          try { const r = sql.exec('SELECT last_insert_rowid() AS id').toArray(); if (r[0]) lastInsertRowid = r[0].id; } catch {}
+          return { changes: c.rowsWritten, lastInsertRowid };
+        }
+      };
+    }
+  };
+}
 
+/* ---------------- Initialisation de la base (Node + Cloudflare) ---------------- */
+function initDatabase() {
+  if (!ON_CLOUDFLARE) db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
 /* ---------------- Schéma ---------------- */
 db.exec(`
 CREATE TABLE IF NOT EXISTS users(
@@ -113,6 +145,32 @@ CREATE TABLE IF NOT EXISTS audit_logs(
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_provider ON users(provider, provider_id) WHERE provider<>''");
   const auditCols = db.prepare("PRAGMA table_info(audit_logs)").all().map(c => c.name);
   if (!auditCols.includes('entry_hash')) db.exec("ALTER TABLE audit_logs ADD COLUMN entry_hash TEXT DEFAULT ''");
+}
+seed();
+// Correction : l'ancien défaut du palier était 1 500 000 pts au lieu de 550 000.
+// Les bases existantes encore sur cette valeur migrent une seule fois (marqueur),
+if (!getSetting('palier_default_v2', '')) { if (String(getSetting('palier_points', '')) === '1500000') setSetting('palier_points', '550000'); setSetting('palier_default_v2', '1'); }
+// Réglages de lancement prêts à l'emploi : montants du classement et du palier
+// (modifiables en Administration). Les bases existantes encore à 0 migrent une fois.
+if (!getSetting('launch_defaults_v1', '')) {
+  const launchDefaults = { bonus_weekly_1: '200', bonus_weekly_2: '100', bonus_weekly_3: '50', bonus_monthly_1: '1000', bonus_monthly_2: '500', bonus_monthly_3: '250', palier_reward_cents: '500' };
+  for (const [k, v] of Object.entries(launchDefaults)) if (String(getSetting(k, '0')) === '0') setSetting(k, v);
+  setSetting('launch_defaults_v1', '1');
+}
+// Correction : les montants de podium/palier ajoutés au lancement étaient inventés.
+// Les gains du classement sont ceux du barème collectif ; podium et palier repassent à 0
+// (réglables par l'admin). Une seule fois, et seulement si ce sont encore ces valeurs-là.
+if (!getSetting('podium_defaults_v2', '')) {
+  const invented = { bonus_weekly_1: '200', bonus_weekly_2: '100', bonus_weekly_3: '50', bonus_monthly_1: '1000', bonus_monthly_2: '500', bonus_monthly_3: '250', palier_reward_cents: '500' };
+  for (const [k, v] of Object.entries(invented)) if (String(getSetting(k, '')) === v) setSetting(k, '0');
+  setSetting('podium_defaults_v2', '1');
+}
+// Vérification email obligatoire pour les missions (décision du propriétaire)
+if (!getSetting('require_verified_v1', '')) { if (String(getSetting('require_verified', '1')) === '0') setSetting('require_verified', '1'); setSetting('require_verified_v1', '1'); }
+// Codes de parrainage des comptes créés avant le système : génération unique si manquant.
+for (const u of db.prepare("SELECT id FROM users WHERE referral_code='' OR referral_code IS NULL").all())
+  db.prepare('UPDATE users SET referral_code=? WHERE id=?').run(freshRefCode(), u.id);
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_refcode ON users(referral_code) WHERE referral_code<>''");
 }
 
 /* ---------------- Helpers ---------------- */
@@ -305,6 +363,7 @@ async function sendMail(to, subject, text) {
     return true;
   }
   if (!process.env.SMTP_HOST) return false; // non configuré : jamais d'email fictif
+  if (ON_CLOUDFLARE) { console.warn('[RavenCash] SMTP brut indisponible sur Cloudflare Workers : configure MAIL_WEBHOOK_URL (relais HTTP).'); return false; }
   return sendMailSMTP(to, subject, text);
 }
 
@@ -367,7 +426,7 @@ async function assertPublicSyncUrl(u) {
   }
 }
 
-function mailConfigured() { return !!(process.env.SMTP_HOST || process.env.MAIL_WEBHOOK_URL); }
+function mailConfigured() { return ON_CLOUDFLARE ? !!process.env.MAIL_WEBHOOK_URL : !!(process.env.SMTP_HOST || process.env.MAIL_WEBHOOK_URL); }
 async function sendVerifyMail(u) {
   if (!u || u.email_verified) return false;
   const t = uid(24);
@@ -488,31 +547,8 @@ function seed() {
   }
   // Sinon : le premier compte inscrit deviendra automatiquement administrateur (voir /register).
 }
-seed();
-// Correction : l'ancien défaut du palier était 1 500 000 pts au lieu de 550 000.
-// Les bases existantes encore sur cette valeur migrent une seule fois (marqueur),
-if (!getSetting('palier_default_v2', '')) { if (String(getSetting('palier_points', '')) === '1500000') setSetting('palier_points', '550000'); setSetting('palier_default_v2', '1'); }
-// Réglages de lancement prêts à l'emploi : montants du classement et du palier
-// (modifiables en Administration). Les bases existantes encore à 0 migrent une fois.
-if (!getSetting('launch_defaults_v1', '')) {
-  const launchDefaults = { bonus_weekly_1: '200', bonus_weekly_2: '100', bonus_weekly_3: '50', bonus_monthly_1: '1000', bonus_monthly_2: '500', bonus_monthly_3: '250', palier_reward_cents: '500' };
-  for (const [k, v] of Object.entries(launchDefaults)) if (String(getSetting(k, '0')) === '0') setSetting(k, v);
-  setSetting('launch_defaults_v1', '1');
-}
-// Correction : les montants de podium/palier ajoutés au lancement étaient inventés.
-// Les gains du classement sont ceux du barème collectif ; podium et palier repassent à 0
-// (réglables par l'admin). Une seule fois, et seulement si ce sont encore ces valeurs-là.
-if (!getSetting('podium_defaults_v2', '')) {
-  const invented = { bonus_weekly_1: '200', bonus_weekly_2: '100', bonus_weekly_3: '50', bonus_monthly_1: '1000', bonus_monthly_2: '500', bonus_monthly_3: '250', palier_reward_cents: '500' };
-  for (const [k, v] of Object.entries(invented)) if (String(getSetting(k, '')) === v) setSetting(k, '0');
-  setSetting('podium_defaults_v2', '1');
-}
-// Vérification email obligatoire pour les missions (décision du propriétaire)
-if (!getSetting('require_verified_v1', '')) { if (String(getSetting('require_verified', '1')) === '0') setSetting('require_verified', '1'); setSetting('require_verified_v1', '1'); }
-// Codes de parrainage des comptes créés avant le système : génération unique si manquant.
-for (const u of db.prepare("SELECT id FROM users WHERE referral_code='' OR referral_code IS NULL").all())
-  db.prepare('UPDATE users SET referral_code=? WHERE id=?').run(freshRefCode(), u.id);
-db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_refcode ON users(referral_code) WHERE referral_code<>''");
+// (Réglages par défaut des bases existantes : voir initDatabase(), appelée au démarrage.)
+
 
 /* Synchronisation des offres d'un fournisseur API : JSON attendu = tableau (ou {offers:[...]})
    d'objets {id, title, description?, reward_cents|payout (en centimes ou €), duration?, conditions?, url?, category?}. */
@@ -620,7 +656,8 @@ function makeSession(res, userId, req, days = 30) {
 }
 function clearSessionCookie(res, req) { res.setHeader('Set-Cookie', sessionCookie(req, '', 0)); }
 /* Empreinte factice pour égaliser le temps de réponse quand l'email n'existe pas. */
-const DUMMY_HASH = hashPw('ravencash-temps-constant');
+let _dummyHash = null;
+const dummyHash = () => (_dummyHash ??= hashPw('ravencash-temps-constant')); // paresseux : aucun hasard au chargement du module (Workers)
 const pubUser = (u) => u && ({ id: u.id, email: u.email, name: u.name, dob: u.dob, age: Math.max(0, ageOf(u.dob)), role: u.role, status: u.status, email_verified: !!u.email_verified,
   balance_cents: u.balance_cents, pending_cents: u.pending_cents, total_earned_cents: (u.total_earned_cents || 0) + (u.bonus_total_cents || 0), bonus_total_cents: u.bonus_total_cents, flagged: u.flagged,
   referral_code: u.referral_code || '', referred_by: u.referred_by || 0, provider: u.provider || '', totp_enabled: !!u.totp_enabled, terms_version: u.terms_version || '', terms_accepted_at: u.terms_accepted_at || 0 });
@@ -844,8 +881,8 @@ async function api(req, res, url) {
     if (rateLimited('login:' + ip, 10, 900e3)) return sj(429, { error: 'Trop de tentatives de connexion.' });
     const emailNorm = str(body.email, 254).trim().toLowerCase();
     const u = db.prepare('SELECT * FROM users WHERE email=?').get(emailNorm);
-    if (loginIsLocked(u)) { checkPw(str(body.password), DUMMY_HASH); return sj(429, { error: 'Trop de tentatives de connexion. Réessaie plus tard.' }); }
-    if (!u) checkPw(str(body.password), DUMMY_HASH); // temps de réponse comparable
+    if (loginIsLocked(u)) { checkPw(str(body.password), dummyHash()); return sj(429, { error: 'Trop de tentatives de connexion. Réessaie plus tard.' }); }
+    if (!u) checkPw(str(body.password), dummyHash()); // temps de réponse comparable
     if (!u || !checkPw(str(body.password), u.password_hash)) { loginRecordFailure(u); return sj(401, { error: 'Email ou mot de passe incorrect.' }); }
     loginResetFailures(u);
     if (u.status === 'deleted') return sj(403, { error: 'Ce compte a été supprimé.' });
@@ -1439,19 +1476,23 @@ async function postback(req, res, slug) {
   return sj(400, { error: 'Statut inconnu.' });
 }
 
-/* Synchro automatique des fournisseurs API toutes les 20 minutes. */
-setTimeout(() => { verifyBot(); }, 5000);
-setInterval(() => {
-  verifyBot();
+async function runPeriodicTasks() {
+  try { await verifyBot(); } catch (e) { console.error('[RavenCash] verifyBot:', e.message); }
   try {
     for (const p of db.prepare("SELECT * FROM providers WHERE integration_type='api' AND enabled=1 AND api_url<>''").all())
       syncProviderOffers(p).catch(e => console.error('[RavenCash] Synchro ' + p.slug + ':', e.message));
   } catch {}
-}, 20 * 60 * 1000);
+}
+/* Synchro automatique des fournisseurs API toutes les 20 minutes.
+   Node : timers locaux. Cloudflare : alarme du Durable Object + cron horaire. */
+if (!ON_CLOUDFLARE) {
+  setTimeout(() => { runPeriodicTasks().catch(() => {}); }, 5000);
+  setInterval(() => { runPeriodicTasks().catch(() => {}); }, 20 * 60 * 1000);
+}
 
 /* ---------------- Serveur ---------------- */
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
-const server = http.createServer(async (req, res) => {
+async function handleRequest(req, res) {
   let url;
   try { url = new URL(req.url, 'http://localhost'); } catch { return sendJson(res, 400, { error: 'Requête invalide.' }, req); }
   try {
@@ -1466,6 +1507,7 @@ const server = http.createServer(async (req, res) => {
       return res.end(req.method === 'HEAD' ? undefined : secBody);
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { error: 'Méthode non autorisée.' }, req);
+    if (ON_CLOUDFLARE) return sendJson(res, 404, { error: 'Introuvable.' }, req); // fichiers statiques : assets Cloudflare
     let rel = 'index.html';
     if (url.pathname !== '/') {
       try { rel = decodeURIComponent(url.pathname.replace(/^\//, '')); } catch { return sendJson(res, 400, { error: 'Requête invalide.' }, req); }
@@ -1486,12 +1528,19 @@ const server = http.createServer(async (req, res) => {
     console.error(e);
     if (!res.headersSent) sendJson(res, 500, { error: 'Erreur interne.' }, req);
   }
-});
-server.headersTimeout = 20000; /* en-têtes lents coupés vite (anti slow-loris) */
-server.requestTimeout = 60000;
-server.keepAliveTimeout = 5000;
-server.on('error', (e) => { console.error('[RavenCash] Erreur serveur:', e.message); process.exitCode = 1; });
-if (process.env.NODE_ENV === 'production') {
+}
+const server = ON_CLOUDFLARE ? null : http.createServer(handleRequest);
+if (server) {
+  server.headersTimeout = 20000; /* en-têtes lents coupés vite (anti slow-loris) */
+  server.requestTimeout = 60000;
+  server.keepAliveTimeout = 5000;
+  server.on('error', (e) => { console.error('[RavenCash] Erreur serveur:', e.message); process.exitCode = 1; });
+}
+if (!ON_CLOUDFLARE) {
+  db = new DatabaseSync(DB_PATH);
+  initDatabase();
+}
+if (!ON_CLOUDFLARE && process.env.NODE_ENV === 'production') {
   const warns = [];
   if (!process.env.APP_URL) warns.push('APP_URL manquant (liens email/légaux et cookies Secure à vérifier)');
   const ls = legalStatus();
@@ -1503,10 +1552,10 @@ if (process.env.NODE_ENV === 'production') {
   if (!admins && !process.env.ADMIN_EMAIL) warns.push('Aucun administrateur : le premier compte inscrit deviendra administrateur');
   for (const w of warns) console.warn('[RavenCash] Production : ' + w + '.');
 }
-server.listen(PORT, HOST, () => console.log(`[RavenCash] http://${HOST}:${PORT} — le premier compte créé devient administrateur.`));
+if (server) server.listen(PORT, HOST, () => console.log(`[RavenCash] http://${HOST}:${PORT} — le premier compte créé devient administrateur.`));
 /* Arrêt propre (déploiement/redémarrage sans corruption de la base) */
 let shuttingDown = false;
-for (const sig of ['SIGTERM', 'SIGINT']) {
+for (const sig of ON_CLOUDFLARE ? [] : ['SIGTERM', 'SIGINT']) {
   process.on(sig, () => {
     if (shuttingDown) return; shuttingDown = true;
     console.log('[RavenCash] Arrêt en cours (' + sig + ')…');
@@ -1514,3 +1563,73 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
     setTimeout(() => process.exit(0), 5000).unref();
   });
 }
+
+/* ---------------- Cloudflare Workers : Durable Object unique ----------------
+   Tout le code ci-dessus tourne dans UN Durable Object (« ravencash-main ») :
+   sa base SQLite synchronisée remplace le fichier data.db, l'acteur unique
+   sérialise les écritures (comme le fichier local), et les requêtes Fetch sont
+   traduites en req/res façon Node pour réutiliser handleRequest tel quel.
+   Les fichiers de public/ sont servis par les assets Cloudflare (wrangler.toml). */
+async function handleCfFetch(request, owner) {
+  const u = new URL(request.url);
+  if (u.pathname === '/__cron') {
+    await runPeriodicTasks();
+    try { await owner.ctx.storage.setAlarm(Date.now() + 20 * 60 * 1000); } catch {}
+    return new Response('ok', { status: 200 });
+  }
+  const headers = {};
+  request.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
+  if (!headers['x-forwarded-for'] && headers['cf-connecting-ip']) headers['x-forwarded-for'] = headers['cf-connecting-ip'];
+  if (!headers['x-forwarded-proto']) headers['x-forwarded-proto'] = 'https';
+  const meth = (request.method || 'GET').toUpperCase();
+  let bodyBuf = Buffer.alloc(0);
+  if (meth !== 'GET' && meth !== 'HEAD') { try { bodyBuf = Buffer.from(await request.arrayBuffer()); } catch {} }
+  const req = {
+    method: meth, url: u.pathname + u.search, headers, socket: { remoteAddress: '' },
+    on(ev, cb) {
+      if (ev === 'data') { if (bodyBuf.length) cb(bodyBuf); }
+      else if (ev === 'end') { queueMicrotask(cb); }
+      else if (ev === 'error') { this._errCb = cb; }
+      return this;
+    }
+  };
+  const hdrs = {};
+  const res = {
+    statusCode: 200, headersSent: false, _chunks: [],
+    setHeader(k, v) { hdrs[String(k).toLowerCase()] = v; },
+    getHeader(k) { return hdrs[String(k).toLowerCase()]; },
+    writeHead(code, h) {
+      this.statusCode = code;
+      if (h) for (const [k, v] of Object.entries(h)) this.setHeader(k, v);
+      this.headersSent = true; return this;
+    },
+    end(data) {
+      if (data !== undefined && data !== null) this._chunks.push(Buffer.isBuffer(data) ? data : Buffer.from(String(data)));
+      this.headersSent = true;
+    }
+  };
+  await handleRequest(req, res);
+  const out = new Headers();
+  for (const [k, v] of Object.entries(hdrs)) {
+    if (Array.isArray(v)) v.forEach(x => out.append(k, String(x))); else out.append(k, String(v));
+  }
+  return new Response(res._chunks.length ? Buffer.concat(res._chunks) : null, { status: res.statusCode, headers: out });
+}
+let CfDurableObject = class {};
+if (ON_CLOUDFLARE) { try { CfDurableObject = require('cloudflare:workers').DurableObject || CfDurableObject; } catch {} }
+class RavenCashApp extends CfDurableObject {
+  constructor(ctx) {
+    super(ctx);
+    this.ctx = ctx;
+    ctx.blockConcurrencyWhile(async () => {
+      if (!db) { db = cfDbAdapter(ctx.storage.sql); initDatabase(); }
+      try { await ctx.storage.setAlarm(Date.now() + 20 * 60 * 1000); } catch {}
+    });
+  }
+  async fetch(request) { return handleCfFetch(request, this); }
+  async alarm() {
+    try { await runPeriodicTasks(); } catch (e) { console.error('[RavenCash] Tâche planifiée:', e && e.message); }
+    try { await this.ctx.storage.setAlarm(Date.now() + 20 * 60 * 1000); } catch {}
+  }
+}
+if (ON_CLOUDFLARE) module.exports = { RavenCashApp };

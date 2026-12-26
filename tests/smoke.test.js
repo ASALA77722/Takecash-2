@@ -890,3 +890,19 @@ test('R4 : classements actifs seulement, suppression bloquée par retrait approu
     assert.equal(rr.body.is_first_admin, true, 'aucun admin seedé : le premier inscrit reste le filet de secours');
   } finally { s2.proc.kill(); }
 });
+
+test('Cloudflare : configuration Workers + Durable Object présente et cohérente', async () => {
+  const toml = fs.readFileSync(path.join(__dirname, '..', 'wrangler.toml'), 'utf8');
+  const worker = fs.readFileSync(path.join(__dirname, '..', 'cloudflare', 'worker.mjs'), 'utf8');
+  const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.ok(toml.includes('main = "cloudflare/worker.mjs"'), 'wrangler.toml pointe sur le point d\'entrée worker');
+  assert.ok(toml.includes('class_name = "RavenCashApp"') && toml.includes('new_sqlite_classes = ["RavenCashApp"]'), 'Durable Object SQLite déclaré (bindings + migration)');
+  assert.ok(toml.includes('run_worker_first') && toml.includes('directory = "./public"'), 'assets statiques + worker-first sur /api');
+  assert.ok(toml.includes('RAVENCORE_CF = "1"'), 'mode Cloudflare activé dans les variables');
+  assert.ok(worker.includes('RavenCashApp') && worker.includes('ravencash-main'), 'le worker route vers l\'unique Durable Object');
+  assert.ok(server.includes('cfDbAdapter') && server.includes('ctx.storage.sql'), 'adaptateur SQLite DO branché sur storage.sql');
+  assert.ok(server.includes('handleCfFetch') && server.includes('module.exports = { RavenCashApp }'), 'shim Fetch et export de la classe DO');
+  // Garde-fous Node : le chemin classique doit rester intact
+  assert.ok(server.includes('new DatabaseSync(DB_PATH)'), 'chemin Node/SQLite fichier conservé');
+  assert.ok(server.includes('http.createServer(handleRequest)'), 'serveur HTTP Node conservé');
+});

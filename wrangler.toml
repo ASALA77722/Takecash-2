@@ -1,0 +1,39 @@
+# RavenCash sur Cloudflare Workers — voir HEBERGEMENT.md (section Cloudflare).
+# Déploiement Git (Workers Builds) : commande de build vide, commande de
+# déploiement « npx wrangler deploy » (valeurs par défaut du tableau de bord).
+name = "ravencash"
+main = "cloudflare/worker.mjs"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Fichiers statiques (public/) servis par Cloudflare ; le worker ne reçoit que
+# l'API, le healthcheck et security.txt (run_worker_first).
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*", "/health", "/.well-known/*"]
+
+# Base de données + logique : un seul Durable Object avec stockage SQL (SQLite).
+[[durable_objects.bindings]]
+name = "APP"
+class_name = "RavenCashApp"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RavenCashApp"]
+
+# Réveil horaire du cron (les alarmes DO prennent ensuite le relais toutes les 20 min).
+[triggers]
+crons = ["0 * * * *"]
+
+[vars]
+NODE_ENV = "production"
+RAVENCORE_CF = "1"
+TRUST_PROXY = "1"
+# Après le premier déploiement, renseigne APP_URL avec l'URL publique affichée
+# par Cloudflare (ex. https://ravencash.<compte>.workers.dev) puis redéploie :
+# APP_URL = "https://ravencash.example.workers.dev"
+# Secrets (jamais dans ce fichier) : wrangler secret put ADMIN_PASSWORD, etc.
+
+[observability]
+enabled = true

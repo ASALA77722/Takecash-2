@@ -185,9 +185,66 @@ git pull
 ./install.sh
 ```
 
+## ☁️ Cloudflare Workers (déploiement Git) — marche avec le kit du dépôt
+
+Cloudflare **Pages** ne peut PAS héberger RavenCash (sites statiques uniquement :
+l'API et la base SQLite seraient perdues). Il faut un projet **Workers** :
+toute la logique tourne dans un **Durable Object** unique dont la base SQLite
+(Cloudflare) remplace le fichier `data.db`. Le code est le même que le serveur
+Node (`server.js` s'adapte automatiquement quand `RAVENCORE_CF=1`), et les
+fichiers de `public/` sont servis comme assets statiques.
+
+**Pourquoi le déploiement bloquait avant** : le dépôt n'avait ni `wrangler.toml`
+ni point d'entrée Worker — Cloudflare cherchait un script à déployer et
+échouait (« Missing entry-point… »), et un serveur Node classique ne peut pas
+tourner tel quel dans un Worker. C'est corrigé : `wrangler.toml`,
+`cloudflare/worker.mjs` et l'adaptateur DO sont dans le dépôt, testés avec
+`wrangler dev` (inscription, mission, validation, classement OK sur workerd).
+
+### Mise en route (tableau de bord Cloudflare)
+
+1. **Workers & Pages → Create → Workers** (PAS Pages) → **Connect to Git** →
+   sélectionne `ASALA77722/Takecash-2`, branche de production `main`.
+2. Réglages de build (Settings → Build) : **Build command = vide**,
+   **Deploy command = `npx wrangler deploy`** (valeurs par défaut).
+3. Premier déploiement, puis l'URL publique s'affiche
+   (`https://ravencash.<ton-compte>.workers.dev`). Ouvre-la pour vérifier.
+4. **Variables** (Settings → Variables) : ajoute `APP_URL` = cette URL exacte,
+   puis redéploie (Deployments → Retry deployment). Sans `APP_URL`, les liens
+   des emails de vérification seraient faux.
+5. **Secrets** (jamais dans le code) :
+   `npx wrangler secret put ADMIN_PASSWORD` (+ `ADMIN_EMAIL` si tu veux un
+   admin pré-créé, sinon le premier compte inscrit devient admin),
+   `MAIL_WEBHOOK_URL` pour les emails (le SMTP brut est impossible dans un
+   Worker : utilise un relais HTTP — voir `.env.example`, ou un service type
+   Resend/Mailgun via leur API + webhook), et `GOOGLE_CLIENT_ID/SECRET`,
+   `DISCORD_CLIENT_ID/SECRET` si tu actives le login social.
+6. Remplis les coordonnées légales dans Administration → Paramètres, active
+   la 2FA admin, et envoie-toi un email de test depuis l'admin.
+
+### Limites du plan gratuit Cloudflare à connaître
+
+- **Durable Objects** : ~100 000 requêtes/jour incluses — chaque appel API du
+  site compte (pages, missions…). Largement suffisant au lancement ; si le
+  trafic dépasse, Workers Paid (5 $/mois) lève le plafond.
+- **Base** : la SQLite du Durable Object est persistante (10 Go max par DO) —
+  les comptes et soldes survivent aux redéploiements. En revanche
+  `npm run backup` (fichier local) ne s'applique pas : sauvegarde les données
+  en important/exportant via le tableau de bord ou `wrangler` avant tout
+  changement destructif de migration DO.
+- **Emails** : pas de SMTP direct → `MAIL_WEBHOOK_URL` (relais HTTP) requis,
+  sinon la vérification email reste indisponible (les visiteurs bloquent sur
+  « email non vérifié » pour les missions). C'est LE point à régler pour un
+  lancement public sur Cloudflare.
+- **Mises à jour** : chaque push sur `main` redéploie automatiquement
+  (Workers Builds). Test local du runtime : `npm run dev:cf`.
+
+---
+
 ## 🛠️ En cas de problème
 
 - **Le site ne répond pas** : `sudo docker compose logs -f` (app + Caddy), puis `sudo docker compose ps`.
 - **Pas de cadenas HTTPS** : vérifie que le domaine pointe bien sur le VPS (DNS) et que les ports 80/443 sont ouverts (pare-feu ci-dessus) ; Caddy réessaie tout seul.
 - **Les emails ne partent pas** : Administration → Paramètres → bouton « email de test » donne le vrai message d'erreur ; vérifie `SMTP_*` dans `.env` puis `sudo docker compose up -d` pour relancer avec la nouvelle config.
 - **502 Bad Gateway** : l'application n'a pas démarré → `sudo docker compose logs app` dira pourquoi (souvent le `.env`).
+- **Cloudflare : « Missing entry-point to Worker script or to assets directory »** : le projet a été créé en **Pages** alors qu'il faut un **Worker** (Workers & Pages → Create → Workers → Connect to Git, commande de déploiement `npx wrangler deploy`). Ne crée pas de projet Pages pour RavenCash.
