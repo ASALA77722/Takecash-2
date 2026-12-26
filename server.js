@@ -449,7 +449,16 @@ function oauthConfigured(pr) {
   return false;
 }
 function oauthRedirectUri(req, pr) {
-  const base = process.env.APP_URL ? APP_BASE : `${isHttpsReq(req) ? 'https' : 'http'}://${req.headers.host || 'localhost'}`;
+  // APP_URL (domaine officiel déclaré chez le prestataire) sinon dérivé de la requête,
+  // en tenant compte du proxy HTTPS (x-forwarded-proto / x-forwarded-host de l'hébergeur).
+  let base = process.env.APP_URL ? APP_BASE : '';
+  if (!base) {
+    let proto = isHttpsReq(req) ? 'https' : 'http';
+    const xf = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    if (xf === 'https' || xf === 'http') proto = xf;
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost').split(',')[0].trim();
+    base = `${proto}://${host}`;
+  }
   return `${base}/api/auth/oauth/callback/${pr}`;
 }
 function oauthRedirect(res, req, location) { res.writeHead(302, { Location: location, ...securityHeaders(req) }); res.end(); }
