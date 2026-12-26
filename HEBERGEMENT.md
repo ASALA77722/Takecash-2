@@ -23,11 +23,19 @@ Un VPS avec **1–2 Go de RAM** suffit largement au démarrage.
 
 ---
 
+### 🏆 Verdict du comparatif gratuit (vérifié sur les offres actuelles)
+
+| Option gratuite | Ce qu'elle donne vraiment | Pour RavenCash |
+|---|---|---|
+| **Oracle Cloud Always Free — Ampere A1 (ARM)** | Jusqu'à **2 OCPU + 12 Go de RAM**, 200 Go de stockage, 10 To de sortie, **IPv4 publique gratuite**, régions EU (Paris, Francfort…) | ✅ **Le meilleur choix** : le plus de marge, proche des visiteurs français, notre image Docker est multi-architecture et sans dépendances natives (l'ARM ne pose aucun problème) |
+| Google Cloud e2-micro | 1 Go de RAM, **régions US uniquement**, et l'**adresse IPv4 publique est facturée** (~3,65 $/mois après la 1ʳᵉ heure gratuite) | ❌ Pas vraiment gratuit pour un site public, trop juste en RAM |
+| AWS / Azure / Fly.io | Crédits de 6 à 12 mois, ou ~5 $/mois de crédit | ❌ Temporaire ou compté au plus juste |
+
 ## 🆓 Démarrer gratuitement avec Oracle Cloud Always Free
 
 1. Crée un compte sur [cloud.oracle.com/free](https://cloud.oracle.com/free) (email + **région d'accueil** : Paris si disponible, sinon Francfort ou Amsterdam — ce choix est définitif, prends une région européenne).
 2. Vérification d'identité/carte bancaire : **aucun débit**, c'est uniquement la preuve que tu es réel.
-3. **Compute → Instances → Create instance** : image **Ubuntu 24.04**, forme marquée **« Always Free eligible »** (Ampere A1 Flex ARM, ou AMD `E2.1.Micro` si A1 indisponible), **IP publique attribuée**, clé SSH téléchargée (garde le fichier `.key` précieusement).
+3. **Compute → Instances → Create instance** : image **Ubuntu 24.04**, forme **VM.Standard.A1.Flex (ARM)** marquée **« Always Free eligible »**, réglée à **1 OCPU + 2 Go de RAM** et volume de démarrage de **50 Go** (le quota gratuit total est de 2 OCPU/12 Go — ne prends pas tout : voir l'avertissement ci-dessous), **IP publique attribuée**, clé SSH téléchargée (garde le fichier `.key` précieusement). Si A1 répond « out of host capacity », réessaie plus tard ou dans un autre domaine de disponibilité ; l'AMD `E2.1.Micro` (1 Go) n'est qu'un dépannage, trop juste pour Docker+Caddy+le site au quotidien.
 4. Dans le **Security List** du réseau (VCN), autorise les ports entrants **22, 80, 443** depuis `0.0.0.0/0`.
 5. Connecte-toi et continue avec l'installation Docker ci-dessous (identique sur ARM : notre image est multi-architecture et sans dépendances natives) :
 
@@ -35,7 +43,12 @@ Un VPS avec **1–2 Go de RAM** suffit largement au démarrage.
 ssh -i ta-clef.key ubuntu@IP_PUBLIQUE
 ```
 
-⚠️ **Deux limites à connaître** : Oracle bloque le port SMTP **25** sortant — utilise le **465 ou le 587** (notre config Gmail en 465 fonctionne). Et Oracle peut réclamer une VM totalement inactive : connecte-toi de temps en temps et surveille les emails d'Oracle. Le jour où le site rapporte, migrer vers un VPS payant prend 10 minutes (sauvegarde `data.db` + même installation).
+⚠️ **Trois limites à connaître** :
+- Oracle bloque le port SMTP **25** sortant — utilise le **465 ou le 587** (notre config Gmail en 465 fonctionne).
+- **Inactivité** : Oracle peut réclamer une instance qui, sur 7 jours, reste sous **20 %** de CPU, de réseau **et** de mémoire (95ᵉ percentile). C'est pour cela qu'on prend une petite VM (1 OCPU/2 Go) : Docker + le site y consomment plus de 20 % de la mémoire, donc elle n'est pas « inactive ». Connecte-toi aussi à la console de temps en temps (un compte inactif 30 jours peut être suspendu).
+- **Sauvegarde hors Oracle obligatoire** : une VM réclamée disparaît avec ses données. Exporte régulièrement ta sauvegarde `data.db` sur ton ordinateur (voir « Sauvegardes » plus bas).
+
+Le jour où le site rapporte, migrer vers un VPS payant prend 10 minutes (sauvegarde `data.db` + même installation).
 
 💡 **Domaine gratuit pour tester** : un sous-domaine DuckDNS (`ton-site.duckdns.org`, gratuit) pointé sur le VPS suffit pour démarrer et obtenir le HTTPS. Achète un vrai domaine (~10 €/an) avant l'ouverture publique.
 
