@@ -23,15 +23,49 @@ Un VPS avec **1–2 Go de RAM** suffit largement au démarrage.
 
 ---
 
+## ☁️ Hébergement ailleurs retenu : Fly.io (c'est ici qu'on déploie)
+
+Fly.io fait tourner notre image Docker sur une petite machine **toujours allumée** à Paris (région `cdg`), avec le **HTTPS inclus** et un **volume persistant** pour la base SQLite. Le plan Free donne **5 $ d'usage chaque mois** (carte bancaire requise pour l'activer) : notre machine 512 Mo + volume 1 Go restent dans cette enveloppe. ⚠️ Si l'usage dépasse 5 $, Fly passe en facturation à la carte — surveille la page **Billing** de Fly.io les premiers mois.
+
+Il faut un **ordinateur** (terminal) pour `flyctl` — pas possible depuis un téléphone.
+
+```bash
+# 0) flyctl installé (voir fly.io/docs/flyctl) puis, dans le dossier du site :
+#    - choisis un nom unique au niveau mondial (ex. ravencash-12345)
+#    - mets-le dans fly.toml à la ligne app = "..."
+
+# 1) Créer l'application + le volume persistant de la base
+fly auth login
+fly apps create <ton-nom-unique>
+fly volumes create ravencash_data --size 1 --region cdg --app <ton-nom-unique>
+
+# 2) Réglages secrets (jamais dans le code, jamais dans un message)
+fly secrets set APP_URL=https://<ton-nom-unique>.fly.dev \
+  ADMIN_EMAIL=ton@email.fr ADMIN_PASSWORD="mot-de-passe-long-et-unique" \
+  SMTP_HOST=smtp.gmail.com SMTP_PORT=465 SMTP_USER=ton@gmail.com \
+  SMTP_PASS="mot-de-passe-application-gmail" MAIL_FROM=ton@gmail.com \
+  --app <ton-nom-unique>
+# (optionnel plus tard : GOOGLE_CLIENT_ID/SECRET, DISCORD_CLIENT_ID/SECRET)
+
+# 3) Déployer puis regarder les journaux
+fly deploy --app <ton-nom-unique>
+fly logs --app <ton-nom-unique>
+```
+
+Ouvre ensuite `https://<ton-nom-unique>.fly.dev`, connecte-toi avec le compte admin créé via `ADMIN_EMAIL`/`ADMIN_PASSWORD`, et teste l'envoi via Administration → Paramètres → **« 📧 Envoyer un email de test »**.
+
+⚠️ **Règles Fly à respecter** : une **seule machine** (la base SQLite ne se partage pas entre plusieurs machines — ne scale jamais à 2+), et pour les emails on envoie via un service SMTP authentifié (Gmail en 465 par ex.), jamais en direct sur le port 25.
+
 ### 🏆 Verdict du comparatif gratuit (vérifié sur les offres actuelles)
 
 | Option gratuite | Ce qu'elle donne vraiment | Pour RavenCash |
 |---|---|---|
 | **Oracle Cloud Always Free — Ampere A1 (ARM)** | Jusqu'à **2 OCPU + 12 Go de RAM**, 200 Go de stockage, 10 To de sortie, **IPv4 publique gratuite**, régions EU (Paris, Francfort…) | ✅ **Le meilleur choix** : le plus de marge, proche des visiteurs français, notre image Docker est multi-architecture et sans dépendances natives (l'ARM ne pose aucun problème) |
 | Google Cloud e2-micro | 1 Go de RAM, **régions US uniquement**, et l'**adresse IPv4 publique est facturée** (~3,65 $/mois après la 1ʳᵉ heure gratuite) | ❌ Pas vraiment gratuit pour un site public, trop juste en RAM |
-| AWS / Azure / Fly.io | Crédits de 6 à 12 mois, ou ~5 $/mois de crédit | ❌ Temporaire ou compté au plus juste |
+| AWS / Azure | Crédits de 6 à 12 mois puis facturation | ❌ Temporaire |
+| **Fly.io (plan Free)** | **5 $ d'usage/mois avec carte**, machine toujours allumée (« no sleeping »), volume persistant, HTTPS inclus, région Paris (cdg) | ✅ **Gratuit tant que l'usage ≤ 5 $/mois** (notre machine 512 Mo + volume 1 Go y tient) — ⚠️ au-delà, la carte est débitée : surveiller la facturation |
 
-## 🆓 Démarrer gratuitement avec Oracle Cloud Always Free
+## 🆓 Alternative gratuite : Oracle Cloud Always Free (si Fly.io ne convient pas)
 
 1. Crée un compte sur [cloud.oracle.com/free](https://cloud.oracle.com/free) (email + **région d'accueil** : Paris si disponible, sinon Francfort ou Amsterdam — ce choix est définitif, prends une région européenne).
 2. Vérification d'identité/carte bancaire : **aucun débit**, c'est uniquement la preuve que tu es réel.
