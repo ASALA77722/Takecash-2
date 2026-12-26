@@ -148,23 +148,29 @@ async function vLeaderboard(){
  const d = await api('/api/leaderboard?type='+type);
  const s = d.settings;
  const bonuses = (type==='weekly'?s.bonus_weekly:s.bonus_monthly);
- const medal = r => r.rank;
  const medalEmoji = rk => ({1:'🥇',2:'🥈',3:'🥉'}[rk] || '');
- const podium=[d.rows[1],d.rows[0],d.rows[2]].filter(Boolean);
+ const start = new Date(d.period_start);
+ const endShown = new Date(type==='weekly' ? start.getTime()+6*864e5 : new Date(start.getFullYear(), start.getMonth()+1, 0).getTime());
+ const periodLabel = type==='weekly' ? `Semaine du ${dateFR(start)} au ${dateFR(endShown)}` : start.toLocaleDateString('fr-FR', {month:'long', year:'numeric'});
+ const hasBonus = bonuses.some(b => b > 0);
+ const top3 = d.rows.slice(0,3);
+ const podium = top3.length===3 ? [top3[1],top3[0],top3[2]] : top3;
+ const above = d.mine ? d.rows.find(r => r.rank === d.mine.rank - 1) : null;
+ const mineLine = !ME ? `<p class="center muted">👋 Connecte-toi pour voir ta position.</p>`
+   : !d.mine ? `<div class="alert center">🎯 Valide une mission pour apparaître au classement.</div>`
+   : d.mine.rank===1 ? `<div class="alert center">👑 <strong>Tu es en tête</strong> — ⭐ ${fmtPts(d.mine.points)} pts</div>`
+   : `<div class="alert center">📍 Ta position : <strong>#${d.mine.rank}</strong> — ⭐ ${fmtPts(d.mine.points)} pts${above ? ` · plus que <strong>${fmtPts(above.points - d.mine.points)} pts</strong> pour dépasser #${above.rank} (${esc(above.name)})` : ''}</div>`;
  $('#app').innerHTML = `<h1>🏆 Classement ${type==='weekly'?'hebdomadaire':'mensuel'}</h1>
+ <p class="muted center">${periodLabel} · se termine le ${endShown.toLocaleDateString('fr-FR', {weekday:'long', day:'numeric', month:'long'})} à 23 h 59</p>
  <div class="tabs"><button class="tab ${type==='weekly'?'active':''}" data-t="weekly">📅 Cette semaine</button><button class="tab ${type==='monthly'?'active':''}" data-t="monthly">🗓️ Ce mois-ci</button></div>
  ${palierBar(d.palier)}
- <div class="grid g3" style="margin-top:14px">
- <div class="card center"><div class="big-emoji">🆓</div><strong>Gratuit</strong><br><span class="muted small">aucune mise requise</span></div>
- <div class="card center"><div class="big-emoji">⭐</div><strong>1 pt = 1 centime</strong><br><span class="muted small">de mission validée</span></div>
- <div class="card center"><div class="big-emoji">🎁</div><strong>Podium : ${eur(bonuses[0])} · ${eur(bonuses[1])} · ${eur(bonuses[2])}</strong><br><span class="muted small">en plus de tes gains 💶</span></div>
- </div>
+ <p class="muted small center" style="margin-top:12px">${hasBonus ? `Podium : 1er <strong>${eur(bonuses[0])}</strong> · 2e <strong>${eur(bonuses[1])}</strong> · 3e <strong>${eur(bonuses[2])}</strong> — en plus de tes gains de missions.` : 'Aucun bonus de podium configuré pour cette période : seuls tes gains de missions comptent.'}</p>
  <div class="alert">👥 <strong>Défi collectif :</strong> débloquelez ensemble les 1 000 prix du <a href="#/collectif"><strong>classement collectif</strong></a> →</div>
- ${podium.length>=3?`<div class="podium">${podium.map(p=>`<div class="pod ${p.rank===1?'first':''}"><div class="place">${medalEmoji(p.rank)||medal(p)}</div><strong>${esc(p.name)}</strong><br><span class="pts">${p.points} pts</span><br><span class="muted small">Bonus : ${eur(bonuses[p.rank-1])}</span></div>`).join('')}</div>`:''}
+ ${podium.length?`<div class="podium">${podium.map(p=>`<div class="pod ${p.rank===1?'first':''}"><div class="place">${medalEmoji(p.rank)||p.rank}</div><strong>${esc(p.name)}</strong><br><span class="pts">${fmtPts(p.points)} pts</span>${bonuses[p.rank-1]>0?`<br><span class="muted small">Bonus : ${eur(bonuses[p.rank-1])}</span>`:''}</div>`).join('')}</div>`:''}
  <div class="card"><table><tr><th>#</th><th>Joueur</th><th>Points</th><th>Gains</th></tr>
- ${d.rows.slice(0,20).map(r=>`<tr ${ME&&r.user_id===ME.id?'style="background:#14251a"':''}><td>${medalEmoji(r.rank)} ${r.rank}</td><td>${esc(r.name)}${ME&&r.user_id===ME.id?' (vous)':''}</td><td><strong>${r.points}</strong></td><td>${eur(r.earned_cents)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">⏳ Aucune mission validée pour le moment…</td></tr>'}
+ ${d.rows.slice(0,20).map(r=>`<tr ${ME&&r.user_id===ME.id?'style="background:#14251a"':''}><td>${medalEmoji(r.rank)} ${r.rank}</td><td>${esc(r.name)}${ME&&r.user_id===ME.id?' (vous)':''}</td><td><strong>${fmtPts(r.points)}</strong></td><td>${eur(r.earned_cents)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">⏳ Aucune mission validée pour le moment…</td></tr>'}
  </table></div>
- ${d.mine?`<p class="center" style="margin-top:16px">📍 Ta position : <strong>#${d.mine.rank}</strong> — ⭐ ${d.mine.points} pts</p>`:`<p class="center muted">👋 Connecte-toi pour voir ta position.</p>`}`;
+ ${mineLine}`;
  document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{ type=b.dataset.t; sessionStorage.setItem('tc_lb',type); draw(); });
  bindPalier(()=>draw());
  };
@@ -174,7 +180,6 @@ async function vCollective(){
  const draw = async()=>{
  const c = await api('/api/collective');
  const tierLabel = t => t.from === t.to ? (t.from === 1 ? '1er' : t.from + 'e') : t.from + 'e à ' + t.to + 'e';
- const convRef = [[55,'1 €'],[550,'10 €'],[5500,'100 €'],[55000,'1 000 €'],[550000,'10 000 €']];
  $('#app').innerHTML = `<h1>👥 Classement collectif</h1>
  <p class="muted">🎯 Ensemble, on vise <strong>${fmtPts(c.goal_points)} points</strong> ce mois-ci pour débloquer les <strong>1 000 prix</strong> ! 🆓 Gratuit.</p>
  <div class="card" style="text-align:center">
@@ -190,9 +195,6 @@ async function vCollective(){
  ${c.tiers.map(t=>`<div class="card center"><div class="big-emoji">${t.from===1?'👑':'🎁'}</div><div class="muted small">${tierLabel(t)}</div><div style="font-size:24px;font-weight:800">${eur(t.amount_cents)}</div><div class="muted small">${t.from===t.to?'1 gagnant':(t.to-t.from+1)+' gagnants'}</div></div>`).join('')}
  </div>
  <p class="small muted">${c.funded ? '✅ <strong style="color:#fff">Budget intégralement financé.</strong>' : '🔒 Budget pas encore complet — prix indicatifs pour le moment.'}</p>
- <h2>⭐ Points → euros (référence)</h2>
- <div class="card rowflex" style="justify-content:space-between;flex-wrap:wrap;gap:10px">${convRef.map(x=>`<span>${fmtPts(x[0])} points = <strong>${x[1]}</strong></span>`).join('')}</div>
- <p class="small muted">⚠️ Référence de calcul, pas une garantie de revenus. Tes gains de missions restent dus à 100 %.</p>
  ${c.unlocked ? `<h2>🔓 Classement débloqué — top 1 000</h2><div class="card" style="overflow-x:auto;max-height:560px;overflow-y:auto"><table><tr><th>#</th><th>Joueur</th><th>Points</th><th>Prix</th></tr>
  ${c.rows.map(r=>`<tr ${ME&&r.user_id===ME.id?'style="background:#14251a"':''}><td>${r.rank}</td><td>${esc(r.name)}${ME&&r.user_id===ME.id?' (vous)':''}</td><td><strong>${fmtPts(r.points)}</strong></td><td><strong>${eur(r.reward_cents)}</strong></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Aucune participation pour le moment.</td></tr>'}</table></div>`
  : `<div class="alert" style="margin-top:20px">🔒 <strong>Classement verrouillé</strong> — il s'ouvrira ici à ${fmtPts(c.goal_points)} pts${c.funded ? '' : ' + budget financé'}. Continue tes missions pour grimper ! 🚀</div>`}
