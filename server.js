@@ -282,7 +282,7 @@ function validateConversion(conv, revenueCents) {
       const tot = db.prepare(`SELECT COALESCE(SUM(points),0) p FROM conversions WHERE status='validated' AND validated_at>=?`).get(start).p;
       if (tot >= goal && tot - (conv.points || 0) < goal) {
         for (const p of db.prepare(`SELECT DISTINCT user_id FROM conversions WHERE status='validated' AND validated_at>=?`).all(start))
-          notify(p.user_id, 'Objectif collectif atteint !', 'La communauté a atteint l’objectif de points du classement collectif mensuel. Dès que le budget de 5 800 € est intégralement financé, le classement est débloqué.');
+          notify(p.user_id, 'Objectif collectif atteint !', 'La communauté a atteint l’objectif de points du classement collectif mensuel. Dès que le budget est intégralement financé, le classement est débloqué.');
       }
     }
   } catch {}
@@ -296,7 +296,7 @@ function validateConversion(conv, revenueCents) {
      dans l'environnement et qu'aucun administrateur n'existe encore. */
 function seed() {
   const defaults = { withdraw_min_cents: 500, withdraw_methods: 'PayPal,Virement bancaire', treasury_cents: 0, revenue_total_cents: 0,
-    bonus_weekly_1: 0, bonus_weekly_2: 0, bonus_weekly_3: 0, bonus_monthly_1: 0, bonus_monthly_2: 0, bonus_monthly_3: 0, require_verified: 0, palier_points: 1500000, palier_reward_cents: 0,
+    bonus_weekly_1: 0, bonus_weekly_2: 0, bonus_weekly_3: 0, bonus_monthly_1: 0, bonus_monthly_2: 0, bonus_monthly_3: 0, require_verified: 0, palier_points: 550000, palier_reward_cents: 0,
     collective_goal_points: 550000, collective_budget_cents: 580000, collective_escrow_cents: 0,
     referral_filleul_cents: 50, referral_parrain_cents: 50 };
   for (const [k, v] of Object.entries(defaults)) if (getSetting(k, null) === null) setSetting(k, v);
@@ -315,6 +315,9 @@ function seed() {
   // Sinon : le premier compte inscrit deviendra automatiquement administrateur (voir /register).
 }
 seed();
+// Correction : l'ancien défaut du palier était 1 500 000 pts au lieu de 550 000.
+// Les bases existantes encore sur cette valeur migrent une seule fois (marqueur),
+if (!getSetting('palier_default_v2', '')) { if (String(getSetting('palier_points', '')) === '1500000') setSetting('palier_points', '550000'); setSetting('palier_default_v2', '1'); }
 // Codes de parrainage des comptes créés avant le système : génération unique si manquant.
 for (const u of db.prepare("SELECT id FROM users WHERE referral_code='' OR referral_code IS NULL").all())
   db.prepare('UPDATE users SET referral_code=? WHERE id=?').run(freshRefCode(), u.id);
@@ -417,7 +420,7 @@ const pubUser = (u) => u && ({ id: u.id, email: u.email, name: u.name, dob: u.do
 const applyMacros = (url, uid, ext) => (url || '').replaceAll('{user_id}', String(uid)).replaceAll('{subid}', String(uid)).replaceAll('{external_id}', String(ext || '')).replaceAll('{click_id}', String(ext || ''));
 const totalPoints = (uid) => db.prepare("SELECT COALESCE(SUM(points),0) p FROM conversions WHERE user_id=? AND status='validated'").get(uid).p;
 function palierInfo(userId) {
-  const threshold = +getSetting('palier_points', 1500000), reward = +getSetting('palier_reward_cents', 0);
+  const threshold = +getSetting('palier_points', 550000), reward = +getSetting('palier_reward_cents', 0);
   const points = userId ? totalPoints(userId) : 0;
   const claim = userId ? db.prepare('SELECT * FROM palier_claims WHERE user_id=?').get(userId) : null;
   return { palier_points: threshold, points, progress_pct: threshold > 0 ? Math.min(100, Math.floor(points / threshold * 100)) : 0,
@@ -502,7 +505,7 @@ async function oauthProfile(pr, code, redirectUri, params) {
 }
 function publicSettings() {
   return { withdraw_min_cents: +getSetting('withdraw_min_cents', 500), withdraw_methods: getSetting('withdraw_methods', 'PayPal,Virement bancaire').split(',').map(s => s.trim()).filter(Boolean),
-    bonus_weekly: [1, 2, 3].map(i => +getSetting('bonus_weekly_' + i, 0)), bonus_monthly: [1, 2, 3].map(i => +getSetting('bonus_monthly_' + i, 0)), require_verified: getSetting('require_verified', '0') === '1', palier_points: +getSetting('palier_points', 1500000),
+    bonus_weekly: [1, 2, 3].map(i => +getSetting('bonus_weekly_' + i, 0)), bonus_monthly: [1, 2, 3].map(i => +getSetting('bonus_monthly_' + i, 0)), require_verified: getSetting('require_verified', '0') === '1', palier_points: +getSetting('palier_points', 550000),
     oauth: { google: oauthConfigured('google'), discord: oauthConfigured('discord'), apple: oauthConfigured('apple') },
     legal_editor: getSetting('legal_editor', ''), legal_address: getSetting('legal_address', ''), legal_email: getSetting('legal_email', ''), legal_host: getSetting('legal_host', '') };
 }
@@ -552,6 +555,9 @@ function collectiveInfo(userId) {
     funded, goal_reached: goalReached, unlocked: funded && goalReached, tiers: COLLECTIVE_TIERS, mine, rows };
 }
 
+/* Vue publique du collectif : jamais le montant du budget total (visible seulement en admin). */
+function collectivePublic(userId) { const c = collectiveInfo(userId); const { budget_cents, ...rest } = c; return rest; }
+
 /* ---------------- API ---------------- */
 async function api(req, res, url) {
   const sj = (code, obj) => sendJson(res, code, obj, req);
@@ -564,10 +570,10 @@ async function api(req, res, url) {
     return sj(200, {
       categories: db.prepare('SELECT * FROM categories WHERE enabled=1 ORDER BY sort').all().map(c => ({ ...c, missions: db.prepare(`SELECT m.*, p.name provider_name, p.slug provider_slug FROM missions m JOIN providers p ON p.id=m.provider_id WHERE m.category_id=? AND m.enabled=1 AND p.enabled=1 ORDER BY m.reward_cents DESC`).all(c.id) })),
       providers: db.prepare('SELECT slug,name,kind,description,integration_type,wall_url FROM providers WHERE enabled=1').all(),
-      settings: publicSettings(), collective: collectiveInfo(user ? user.id : null), leaderboard_weekly: leaderboard('weekly').slice(0, 10) });
+      settings: publicSettings(), collective: collectivePublic(user ? user.id : null), leaderboard_weekly: leaderboard('weekly').slice(0, 10) });
   }
   if (P === '/api/collective' && M === 'GET') {
-    return sj(200, collectiveInfo(user ? user.id : null));
+    return sj(200, collectivePublic(user ? user.id : null));
   }
   if (P === '/api/leaderboard' && M === 'GET') {
     const type = url.searchParams.get('type') === 'monthly' ? 'monthly' : 'weekly';

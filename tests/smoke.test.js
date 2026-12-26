@@ -320,7 +320,7 @@ test('classement collectif mensuel : objectif, séquestre, déblocage, distribut
     assert.equal(r.body.funded, false);
     assert.equal(r.body.unlocked, false);
     assert.equal(r.body.rows.length, 0);
-    assert.equal(r.body.budget_cents, 580000);
+    assert.equal(r.body.budget_cents, undefined, 'budget total jamais exposé aux utilisateurs');
     assert.equal(r.body.tiers.reduce((t, x) => t + (x.to - x.from + 1) * x.amount_cents, 0), 580000, 'barème = 5 800 €');
 
     // Notification de franchissement pour la participante
@@ -476,6 +476,8 @@ test('mission validée (postback) : revenu propriétaire, paiement + points util
     assert.equal(r.status, 201, JSON.stringify(r.body));
     const provId = r.body.id;
     const pub = (await req(base, '/api/public')).body;
+    assert.equal(pub.settings.palier_points, 550000, 'palier par défaut : 550 000 pts');
+    assert.ok(!('budget_cents' in pub.collective), 'le montant du budget collectif ne doit jamais partir aux utilisateurs');
     const catId = pub.categories.find(c => c.slug === 'videos').id;
     r = await req(base, '/api/admin/missions', { method: 'POST', token: adminTok, body: { title: 'Mission points', description: 'Chaîne complète', reward_cents: 80, conditions: 'Validation postback', provider_id: provId, category_id: catId } });
     assert.equal(r.status, 201, JSON.stringify(r.body));
@@ -516,6 +518,7 @@ test('mission validée (postback) : revenu propriétaire, paiement + points util
     const coll = await req(base, '/api/collective', { token: userTok });
     assert.equal(coll.body.points, 80);
     assert.equal(coll.body.participants, 1);
+    assert.ok(!('budget_cents' in coll.body), 'aucun montant de budget total dans /api/collective');
     // C'est le classement qui paie : bonus hebdomadaire de la 1re (50 c) depuis la trésorerie
     await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { bonus_weekly_1: 50 } });
     const dist = await req(base, '/api/admin/distribute-bonuses', { method: 'POST', token: adminTok, body: { period_type: 'weekly' } });
@@ -528,5 +531,6 @@ test('mission validée (postback) : revenu propriétaire, paiement + points util
     assert.equal(st.body.treasury_cents, 50, JSON.stringify(st.body.treasury_cents));
     assert.equal(st.body.raw.revenue_total_cents, '100');
     assert.equal(st.body.raw.treasury_cents, '50');
+    assert.equal(st.body.raw.collective_budget_cents, '580000', 'le budget reste visible par l’admin uniquement');
   } finally { proc.kill(); }
 });

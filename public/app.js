@@ -67,7 +67,7 @@ function bindPalier(redraw){
  try{ const r = await api('/api/palier/claim',{method:'POST',body:{}}); toast(r.message); await refreshMe(); if (redraw) redraw(); }
  catch(e){ toast(e.message); b.disabled=false; } };
 }
-const collStatusText = c => !c ? '' : c.unlocked ? 'Classement débloqué — les 1 000 premiers sont récompensés !' : (c.goal_reached ? 'Objectif atteint ! Déblocage dès que le budget de ' + eur(c.budget_cents) + ' est intégralement financé.' : (c.funded ? 'Budget intégralement financé — plus que ' + fmtPts(c.remaining) + ' points pour débloquer le classement !' : 'Le classement se débloquera à ' + fmtPts(c.goal_points) + ' points, une fois le budget de ' + eur(c.budget_cents) + ' intégralement financé.'));
+const collStatusText = c => !c ? '' : c.unlocked ? 'Classement débloqué — les 1 000 premiers sont récompensés !' : (c.goal_reached ? 'Objectif atteint ! Déblocage dès que le budget est intégralement financé.' : (c.funded ? 'Budget intégralement financé — plus que ' + fmtPts(c.remaining) + ' points pour débloquer le classement !' : 'Le classement se débloquera à ' + fmtPts(c.goal_points) + ' points, une fois le budget intégralement financé.'));
 function collMilestones(c){
   if (!c) return;
   const marks = [25, 50, 75, 90, 100].filter(m => c.pct >= m);
@@ -190,7 +190,7 @@ async function vCollective(){
  <p class="small" id="coll-status" style="margin:8px 0 0">${collStatusText(c)}</p>
  ${c.mine ? `<p style="margin:10px 0 0">📍 Toi : <strong>#${c.mine.rank}</strong> — ⭐ ${fmtPts(c.mine.points)} pts${c.unlocked ? ` · 🎁 <strong>${eur(c.mine.reward_cents)}</strong>` : ` · 🎁 potentiel : ${eur(c.mine.reward_cents)}`}</p>` : `<p class="muted small" style="margin:10px 0 0">🎯 Valide une mission pour apparaître ici !</p>`}
  </div>
- <h2>🎁 Les 1 000 prix — ${eur(c.budget_cents)}</h2>
+ <h2>🎁 Les 1 000 prix</h2>
  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
  ${c.tiers.map(t=>`<div class="card center"><div class="big-emoji">${t.from===1?'👑':'🎁'}</div><div class="muted small">${tierLabel(t)}</div><div style="font-size:24px;font-weight:800">${eur(t.amount_cents)}</div><div class="muted small">${t.from===t.to?'1 gagnant':(t.to-t.from+1)+' gagnants'}</div></div>`).join('')}
  </div>
@@ -517,7 +517,7 @@ async function vAdmin(){
  <label>Seuil minimum de retrait (centimes)<input name="withdraw_min_cents" type="number" value="${r.withdraw_min_cents||500}"></label>
  <label>Moyens de retrait (séparés par des virgules)<input name="withdraw_methods" value="${esc(r.withdraw_methods||'')}"></label>
  <h4>🎯 Palier de points</h4>
- <label>Points nécessaires pour débloquer la récompense<input name="palier_points" type="number" min="0" value="${r.palier_points||1500000}"></label>
+ <label>Points nécessaires pour débloquer la récompense<input name="palier_points" type="number" min="0" value="${r.palier_points||550000}"></label>
  <label>Récompense du palier (€)<input name="palier_reward_eur" type="number" step="0.01" min="0" value="${((+r.palier_reward_cents||0)/100).toFixed(2)}"></label>
  <h4>🏆 Bonus hebdomadaires (€)</h4>
  <label>1er<input name="bonus_weekly_1" type="number" step="0.01" min="0" value="${((+r.bonus_weekly_1||0)/100).toFixed(2)}"></label><label>2e<input name="bonus_weekly_2" type="number" step="0.01" min="0" value="${((+r.bonus_weekly_2||0)/100).toFixed(2)}"></label><label>3e<input name="bonus_weekly_3" type="number" step="0.01" min="0" value="${((+r.bonus_weekly_3||0)/100).toFixed(2)}"></label>
