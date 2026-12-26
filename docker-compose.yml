@@ -1,0 +1,40 @@
+# RavenCash — production : application + Caddy (HTTPS automatique)
+# Lancement : cp .env.example .env (à remplir) puis « docker compose up -d --build »
+# Guide complet : voir HEBERGEMENT.md
+services:
+  app:
+    build: .
+    container_name: ravencash-app
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Derrière Caddy qui termine le HTTPS : IP réelle des visiteurs + cookies Secure.
+      TRUST_PROXY: "1"
+    volumes:
+      # La base SQLite (comptes, soldes, points…) vit ici : volume PERSISTANT,
+      # à sauvegarder régulièrement (voir HEBERGEMENT.md → Sauvegardes).
+      - ravencash-data:/app/data
+    expose:
+      - "3000"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: ravencash-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: "${DOMAIN:-localhost}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - app
+
+volumes:
+  ravencash-data:
+  caddy-data:
+  caddy-config:

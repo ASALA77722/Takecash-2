@@ -74,6 +74,9 @@ Avant d'ouvrir le site au public, vérifiez chaque point :
 
 Déploiement Docker : `docker build -t ravencash .` puis
 `docker run -p 3000:3000 -v ravencash-data:/app/data -e APP_URL=https://votredomaine.fr -e TRUST_PROXY=1 ravencash`.
+Production complète (application + HTTPS automatique + volume persistant) :
+`docker compose up -d --build` — **guide pas à pas : voir `HEBERGEMENT.md`**
+(choix de l'hébergeur, domaine, variables `.env`, sauvegardes, mises à jour).
 
 ## Intégrer n'importe quel fournisseur
 

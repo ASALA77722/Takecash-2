@@ -1,0 +1,11 @@
+# RavenCash — Caddy obtient et renouvelle tout seul le certificat HTTPS.
+# Le domaine se règle dans .env (variable DOMAIN) — voir HEBERGEMENT.md.
+# Optionnel : pour recevoir les alertes d'expiration du certificat, décommentez :
+# {
+# 	email ton@email.fr
+# }
+
+{$DOMAIN:localhost} {
+	encode zstd gzip
+	reverse_proxy app:3000
+}
