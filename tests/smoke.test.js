@@ -820,3 +820,73 @@ test('R3 : réacceptation bloquante, statut protection, SIRET, limitations sensi
     assert.equal(urow.provider_id, '', 'identifiant OAuth effacé à la suppression');
   } finally { proc.kill(); }
 });
+
+test('R4 : classements actifs seulement, suppression bloquée par retrait approuvé, seed production, 401 frontend', async () => {
+  const { proc, base } = await startServer(3208);
+  try {
+    const appJs = await (await fetch(base + '/app.js')).text();
+    assert.ok(appJs.includes("'/api/change-password'") && appJs.includes("'/api/account/delete'"), 'les 401 « mauvais mot de passe » ne déconnectent plus le navigateur');
+
+    let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Admin R4', email: 'adminr4@test.fr', password: 'RecetteForte42!', dob: '1990-01-01', accept_terms: true } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const adminTok = r.body.token;
+    const catId = (await req(base, '/api/public')).body.categories[0].id;
+    r = await req(base, '/api/admin/providers', { method: 'POST', token: adminTok, body: { slug: 'r4-prov', name: 'R4', requires_cash_rewards: true, enabled: true, integration_type: 'missions', validation_mode: 'manuel' } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const provId = r.body.id;
+    r = await req(base, '/api/admin/missions', { method: 'POST', token: adminTok, body: { title: 'Mission R4', provider_id: provId, category_id: catId, reward_cents: 100, conditions: '', external_url: 'https://partenaire.example/mission' } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const missionId = r.body.id;
+
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Joueuse R4', email: 'joueuse-r4@test.fr', password: 'RecetteForte42!', dob: '1995-01-01', accept_terms: true } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const tokA = r.body.token, uidA = r.body.user.id;
+    r = await req(base, '/api/admin/users/' + uidA, { method: 'POST', token: adminTok, body: { verify_email: true } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    r = await req(base, '/api/missions/start', { method: 'POST', token: tokA, body: { mission_id: missionId } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const convId = r.body.conversion_id;
+    r = await req(base, '/api/admin/conversions/' + convId, { method: 'POST', token: adminTok, body: { action: 'validate', revenue_cents: 100 } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+
+    let lb = await req(base, '/api/leaderboard?type=weekly');
+    assert.equal(lb.status, 200);
+    const rowA = lb.body.rows.find(x => x.user_id === uidA);
+    assert.ok(rowA && rowA.points > 0, 'la joueuse active est au classement');
+    assert.ok(!('earned_cents' in rowA), 'les montants gagnés ne sont plus exposés dans le classement public');
+
+    r = await req(base, '/api/admin/users/' + uidA, { method: 'POST', token: adminTok, body: { status: 'banned' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    lb = await req(base, '/api/leaderboard?type=weekly');
+    assert.ok(!lb.body.rows.some(x => x.user_id === uidA), 'compte suspendu retiré du classement');
+    const coll = await req(base, '/api/collective');
+    assert.equal(coll.body.participants, 0, 'compte suspendu exclu des participants du collectif');
+
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Retrait R4', email: 'retrait-r4@test.fr', password: 'RecetteForte42!', dob: '1995-01-01', accept_terms: true } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const tokB = r.body.token, uidB = r.body.user.id;
+    r = await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { treasury_cents: 100000 } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    r = await req(base, '/api/admin/wallet-transfer', { method: 'POST', token: adminTok, body: { user_id: uidB, amount_cents: 1000, note: 'Test R4' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    r = await req(base, '/api/withdrawals', { method: 'POST', token: tokB, body: { amount_cents: 500, method: 'PayPal', method_detail: 'r4@example.fr' } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const wid = r.body.id;
+    r = await req(base, '/api/admin/withdrawals/' + wid, { method: 'POST', token: adminTok, body: { action: 'approve' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    r = await req(base, '/api/account/delete', { method: 'POST', token: tokB, body: { password: 'RecetteForte42!' } });
+    assert.equal(r.status, 400, 'suppression bloquée tant qu’un retrait approuvé est en attente : ' + JSON.stringify(r.body));
+    r = await req(base, '/api/admin/withdrawals/' + wid, { method: 'POST', token: adminTok, body: { action: 'reject' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    r = await req(base, '/api/account/delete', { method: 'POST', token: tokB, body: { password: 'RecetteForte42!' } });
+    assert.equal(r.status, 200, 'suppression possible après refus du retrait : ' + JSON.stringify(r.body));
+  } finally { proc.kill(); }
+
+  const s2 = await startServer(3209, { NODE_ENV: 'production', ADMIN_EMAIL: 'seed@test.fr', ADMIN_PASSWORD: 'court', ADMIN_NAME: 'Seed Faible' });
+  try {
+    assert.ok(s2.logs().includes('NON créé'), 'seed avec mot de passe faible refusé en production. Logs: ' + s2.logs());
+    const rr = await req(s2.base, '/api/auth/register', { method: 'POST', body: { name: 'Premier', email: 'premier@test.fr', password: 'RecetteForte42!', dob: '1995-01-01', accept_terms: true } });
+    assert.equal(rr.status, 201, JSON.stringify(rr.body));
+    assert.equal(rr.body.is_first_admin, true, 'aucun admin seedé : le premier inscrit reste le filet de secours');
+  } finally { s2.proc.kill(); }
+});

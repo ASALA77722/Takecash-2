@@ -426,22 +426,23 @@ function validateConversion(conv, revenueCents) {
     const uu = db.prepare('SELECT email_verified FROM users WHERE id=?').get(conv.user_id);
     if (uu && !uu.email_verified) {
       db.prepare("UPDATE conversions SET revenue_cents=?, note='EN_ATTENTE_VERIFICATION_EMAIL' WHERE id=?").run(revenueCents, conv.id);
-      notify(conv.user_id, 'Mission en attente de vérification', 'Ta mission est validée par le partenaire, mais ton email n’est pas encore vérifié : tes points seront débloqués automatiquement dès la vérification de ton email.');
+      if (conv.note !== 'EN_ATTENTE_VERIFICATION_EMAIL')
+        notify(conv.user_id, 'Mission en attente de vérification', 'Ta mission est validée par le partenaire, mais ton email n’est pas encore vérifié : tes points seront débloqués automatiquement dès la vérification de ton email.');
       return { ok: false, reason: 'email_not_verified' };
     }
   }
   setSetting('treasury_cents', parseInt(getSetting('treasury_cents', '0'), 10) + revenueCents);
   setSetting('revenue_total_cents', parseInt(getSetting('revenue_total_cents', '0'), 10) + revenueCents);
   db.prepare("UPDATE conversions SET status='validated', revenue_cents=?, validated_at=?, note='' WHERE id=?").run(revenueCents, now(), conv.id);
-  notify(conv.user_id, 'Mission validée', `+${(conv.points || 0).toLocaleString('fr-FR')} pts pour ta mission validée ! Ils comptent pour le classement et l'objectif collectif — les meilleurs sont payés en euros par le classement.`);
+  notify(conv.user_id, 'Mission validée', `+${(conv.points || 0).toLocaleString('fr-FR')} pts pour ta mission validée ! Ils comptent pour le classement et l'objectif collectif — les meilleurs peuvent recevoir un don via le classement.`);
   maybeReferralRewards(conv.user_id);
   try {
     const goal = Math.max(0, Math.round(+getSetting('collective_goal_points', 550000) || 0));
     if (goal > 0) {
       const start = periodStart('monthly');
-      const tot = db.prepare(`SELECT COALESCE(SUM(points),0) p FROM conversions WHERE status='validated' AND validated_at>=?`).get(start).p;
+      const tot = db.prepare(`SELECT COALESCE(SUM(c.points),0) p FROM conversions c JOIN users u ON u.id=c.user_id WHERE c.status='validated' AND c.validated_at>=? AND u.status='active'`).get(start).p;
       if (tot >= goal && tot - (conv.points || 0) < goal) {
-        for (const p of db.prepare(`SELECT DISTINCT user_id FROM conversions WHERE status='validated' AND validated_at>=?`).all(start))
+        for (const p of db.prepare(`SELECT DISTINCT c.user_id FROM conversions c JOIN users u ON u.id=c.user_id WHERE c.status='validated' AND c.validated_at>=? AND u.status='active'`).all(start))
           notify(p.user_id, 'Objectif collectif atteint !', 'La communauté a atteint l’objectif de points du classement collectif mensuel. Dès que le budget est intégralement financé, le classement est débloqué.');
       }
     }
@@ -476,10 +477,14 @@ function seed() {
   const hasAdmin = db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin'").get().c > 0;
   if (!hasAdmin && process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
     const seedPwErr = passwordPolicyError(process.env.ADMIN_PASSWORD, process.env.ADMIN_EMAIL);
-    if (seedPwErr) console.log('[RavenCash] Attention : ADMIN_PASSWORD faible (' + seedPwErr + ') — choisis un mot de passe plus fort.');
-    db.prepare('INSERT INTO users(email,password_hash,name,dob,role,email_verified,created_at) VALUES(?,?,?,?,?,1,?)')
-      .run(process.env.ADMIN_EMAIL.toLowerCase(), hashPw(process.env.ADMIN_PASSWORD), process.env.ADMIN_NAME || 'Administrateur RavenCash', process.env.ADMIN_DOB || '', 'admin', now());
-    console.log('[RavenCash] Administrateur créé depuis ADMIN_EMAIL / ADMIN_PASSWORD.');
+    if (seedPwErr && process.env.NODE_ENV === 'production') {
+      console.error('[RavenCash] Production : ADMIN_PASSWORD faible (' + seedPwErr + ') — administrateur initial NON créé. Choisis un mot de passe plus fort puis redémarre.');
+    } else {
+      if (seedPwErr) console.log('[RavenCash] Attention : ADMIN_PASSWORD faible (' + seedPwErr + ') — choisis un mot de passe plus fort.');
+      db.prepare('INSERT INTO users(email,password_hash,name,dob,role,email_verified,created_at) VALUES(?,?,?,?,?,1,?)')
+        .run(process.env.ADMIN_EMAIL.toLowerCase(), hashPw(process.env.ADMIN_PASSWORD), process.env.ADMIN_NAME || 'Administrateur RavenCash', process.env.ADMIN_DOB || '', 'admin', now());
+      console.log('[RavenCash] Administrateur créé depuis ADMIN_EMAIL / ADMIN_PASSWORD.');
+    }
   }
   // Sinon : le premier compte inscrit deviendra automatiquement administrateur (voir /register).
 }
@@ -517,8 +522,11 @@ async function syncProviderOffers(prov) {
   const res = await fetch(prov.api_url, { headers: { Accept: 'application/json', ...(prov.api_key ? { Authorization: 'Bearer ' + prov.api_key } : {}) }, signal: AbortSignal.timeout(20000), redirect: 'manual' });
   if (res.status >= 300 && res.status < 400) throw new Error('Redirection refusée (protection SSRF).');
   if (!res.ok) throw new Error('API du fournisseur : HTTP ' + res.status);
-  const data = await res.json();
-  const offers = (Array.isArray(data) ? data : (data.offers || data.data || data.results || [])).slice(0, 5000);
+  const rawText = await res.text();
+  if (rawText.length > 5e6) throw new Error('Réponse du fournisseur trop volumineuse (5 Mo max).');
+  let data; try { data = JSON.parse(rawText); } catch { throw new Error('Réponse du fournisseur illisible (JSON invalide).'); }
+  const list = Array.isArray(data) ? data : ((data && (data.offers || data.data || data.results)) || []);
+  const offers = (Array.isArray(list) ? list : []).slice(0, 5000);
   const catBySlug = (slug) => db.prepare('SELECT id FROM categories WHERE slug=?').get(slug || '');
   let count = 0;
   for (const o of offers) {
@@ -628,15 +636,15 @@ function palierInfo(userId) {
 function periodStart(type) { const d = new Date(); if (type === 'monthly') return new Date(d.getFullYear(), d.getMonth(), 1).getTime(); return new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7)).getTime(); }
 function leaderboard(type) {
   const start = periodStart(type);
-  const rows = db.prepare(`SELECT u.id, u.name, SUM(c.points) pts, SUM(c.reward_cents) earned FROM conversions c JOIN users u ON u.id=c.user_id
-    WHERE c.status='validated' AND c.validated_at>=? GROUP BY u.id ORDER BY pts DESC, u.id ASC LIMIT 50`).all(start);
-  return rows.map((r, i) => ({ rank: i + 1, user_id: r.id, name: r.name, points: r.pts, earned_cents: r.earned }));
+  const rows = db.prepare(`SELECT u.id, u.name, SUM(c.points) pts FROM conversions c JOIN users u ON u.id=c.user_id
+    WHERE c.status='validated' AND c.validated_at>=? AND u.status='active' GROUP BY u.id ORDER BY pts DESC, u.id ASC LIMIT 50`).all(start);
+  return rows.map((r, i) => ({ rank: i + 1, user_id: r.id, name: r.name, points: r.pts }));
 }
 function myLeaderboardRank(userId, type) {
   const start = periodStart(type);
   const me = db.prepare(`SELECT COALESCE(SUM(points),0) pts FROM conversions WHERE user_id=? AND status='validated' AND validated_at>=?`).get(userId, start);
   if (!me || !me.pts) return null;
-  const better = db.prepare(`SELECT COUNT(*) c FROM (SELECT user_id FROM conversions WHERE status='validated' AND validated_at>=? GROUP BY user_id HAVING SUM(points) > ?)`).get(start, me.pts).c;
+  const better = db.prepare(`SELECT COUNT(*) c FROM (SELECT c.user_id FROM conversions c JOIN users u ON u.id=c.user_id WHERE c.status='validated' AND c.validated_at>=? AND u.status='active' GROUP BY c.user_id HAVING SUM(c.points) > ?)`).get(start, me.pts).c;
   return { rank: better + 1, points: me.pts, user_id: userId };
 }
 /* ---------------- Connexion sociale (OAuth2) : Google / Discord ---------------- */
@@ -720,15 +728,15 @@ function collectiveInfo(userId) {
   const budget = Math.max(0, Math.round(+getSetting('collective_budget_cents', 580000) || 0));
   const escrow = Math.max(0, Math.round(+getSetting('collective_escrow_cents', 0) || 0));
   const start = periodStart('monthly');
-  const agg = db.prepare(`SELECT COALESCE(SUM(points),0) pts, COUNT(DISTINCT user_id) participants FROM conversions
-    WHERE status='validated' AND validated_at>=?`).get(start);
+  const agg = db.prepare(`SELECT COALESCE(SUM(c.points),0) pts, COUNT(DISTINCT c.user_id) participants FROM conversions c JOIN users u ON u.id=c.user_id
+    WHERE c.status='validated' AND c.validated_at>=? AND u.status='active'`).get(start);
   const points = agg.pts || 0;
   const funded = budget > 0 && (escrow >= budget || getSetting('collective_funded_period', '') === String(start));
   const goalReached = goal > 0 && points >= goal;
   let rows = [];
   if (funded && goalReached) {
     const all = db.prepare(`SELECT u.id, u.name, SUM(c.points) pts FROM conversions c JOIN users u ON u.id=c.user_id
-      WHERE c.status='validated' AND c.validated_at>=? GROUP BY u.id ORDER BY pts DESC, u.id ASC LIMIT 1000`).all(start);
+      WHERE c.status='validated' AND c.validated_at>=? AND u.status='active' GROUP BY u.id ORDER BY pts DESC, u.id ASC LIMIT 1000`).all(start);
     rows = all.map((r, i) => ({ rank: i + 1, user_id: r.id, name: r.name, points: r.pts, reward_cents: rewardForRank(i + 1) }));
   }
   let mine = null;
@@ -1000,7 +1008,7 @@ async function api(req, res, url) {
   if (P === '/api/account/delete' && M === 'POST') {
     if (rateLimited('account-delete:' + user.id, 5, 3600e3)) return sj(429, { error: 'Trop de tentatives. Réessayez plus tard.' });
     if (!checkPw(str(body.password), user.password_hash)) return sj(401, { error: 'Mot de passe actuel incorrect.' });
-    if (db.prepare("SELECT COUNT(*) c FROM withdrawals WHERE user_id=? AND status='pending'").get(user.id).c > 0)
+    if (db.prepare("SELECT COUNT(*) c FROM withdrawals WHERE user_id=? AND status IN ('pending','approved')").get(user.id).c > 0)
       return sj(400, { error: 'Une demande de retrait est en cours : attendez son traitement avant de supprimer votre compte.' });
     db.prepare('DELETE FROM sessions WHERE user_id=?').run(user.id);
     db.prepare('DELETE FROM notifications WHERE user_id=?').run(user.id);
@@ -1409,6 +1417,7 @@ async function postback(req, res, slug) {
     let mission = db.prepare("SELECT id FROM missions WHERE provider_id=? AND external_id='__postback__'").get(prov.id);
     if (!mission) {
       const cat = db.prepare("SELECT id FROM categories WHERE slug='offres'").get() || db.prepare('SELECT id FROM categories ORDER BY sort LIMIT 1').get();
+      if (!cat) return sj(404, { error: 'Aucune catégorie disponible pour enregistrer la conversion.' });
       const mid = db.prepare("INSERT INTO missions(provider_id,category_id,title,description,reward_cents,points,external_id,enabled,created_at) VALUES(?,?,?,?,?,?,?,?,?)")
         .run(prov.id, cat.id, 'Offre partenaire (' + prov.name + ')', 'Conversion créée automatiquement par postback (mur d\u2019offres).', rewardFromBody, rewardFromBody, '__postback__', 0, now()).lastInsertRowid;
       mission = { id: mid };
@@ -1491,6 +1500,7 @@ if (process.env.NODE_ENV === 'production') {
   const admins = db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin' AND status='active'").get().c;
   const admins2fa = db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin' AND status='active' AND totp_enabled=1").get().c;
   if (admins && !admins2fa) warns.push('Aucun administrateur avec la 2FA activée : active la 2FA dans Profil');
+  if (!admins && !process.env.ADMIN_EMAIL) warns.push('Aucun administrateur : le premier compte inscrit deviendra administrateur');
   for (const w of warns) console.warn('[RavenCash] Production : ' + w + '.');
 }
 server.listen(PORT, HOST, () => console.log(`[RavenCash] http://${HOST}:${PORT} — le premier compte créé devient administrateur.`));

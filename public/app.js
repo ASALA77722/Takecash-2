@@ -28,7 +28,7 @@ async function api(path, opts={}) {
  if (!r.ok) {
    const e = new Error(d.error || 'Erreur réseau');
    // Session refusée sur une page protégée : on nettoie et on repart à la connexion, sans encadré bloquant
-   if (r.status === 401 && !['/api/me','/api/auth/login','/api/auth/register'].includes(path)) { clearToken(); ME = null; renderNav(); if (!location.hash.includes('connexion')) location.hash = '#/connexion'; e.silent = true; }
+   if (r.status === 401 && !['/api/me','/api/auth/login','/api/auth/register','/api/change-password','/api/account/delete','/api/profile/totp/disable','/api/profile/accept-terms'].includes(path)) { clearToken(); ME = null; renderNav(); if (!location.hash.includes('connexion')) location.hash = '#/connexion'; e.silent = true; }
    throw e;
  }
  return d;
@@ -839,7 +839,7 @@ function bindAdminActions(redraw, gotoTab){ document.querySelectorAll('[data-got
  body.referral_parrain_cents=Math.round((+f.get('referral_parrain_eur')||0)*100);
  body.collective_goal_points=Math.round(+f.get('collective_goal_points')||0);
  body.collective_budget_cents=Math.round((+f.get('collective_budget_eur')||0)*100);
- try{ await api('/api/admin/settings',{method:'POST',body}); $('#set-result').innerHTML='<div class="alert">Paramètres enregistrés </div>'; }catch(err){toast(err.message)} };
+ try{ await api('/api/admin/settings',{method:'POST',body}); PUB=null; $('#set-result').innerHTML='<div class="alert">Paramètres enregistrés </div>'; }catch(err){toast(err.message)} };
  const tm=$('#btn-test-mail'); if (tm) tm.onclick=async()=>{ tm.disabled=true; try{ const r=await api('/api/admin/test-mail',{method:'POST',body:{email:(($('#test-mail-email')||{}).value||'').trim()}}); const el=$('#test-mail-result'); if(el) el.innerHTML=`<div class="alert">${esc(r.message)}</div>`; }catch(e){ const el=$('#test-mail-result'); if(el) el.innerHTML=`<div class="alert err">${esc(e.message)}</div>`; else toast(e.message); } tm.disabled=false; };
  const bw=$('#btn-bonus-weekly'), bm=$('#btn-bonus-monthly');
  const dist=async(type)=>{ try{ const r=await api('/api/admin/distribute-bonuses',{method:'POST',body:{period_type:type}}); $('#bonus-result').innerHTML=`<div class="alert">${esc(r.message)}</div>`; }catch(e){toast(e.message)} };
