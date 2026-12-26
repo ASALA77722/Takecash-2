@@ -51,7 +51,10 @@ Avant d'ouvrir le site au public, vérifiez chaque point :
    devient administrateur. Changez tout mot de passe communiqué en clair dès la première connexion.
 4. **Messagerie réelle** : configurez SMTP ou `MAIL_WEBHOOK_URL` (voir `.env.example`) ;
    sans messagerie, vérification email et réinitialisation de mot de passe sont impossibles
-   pour les utilisateurs (l'admin garde des voies manuelles de secours).
+   pour les utilisateurs (l'admin garde des voies manuelles de secours). Un bot intégré
+   renvoie automatiquement l'email de vérification aux comptes non vérifiés (toutes les
+   20 minutes, au plus une fois par jour par compte), les utilisateurs peuvent le renvoyer
+   depuis leur bandeau, et les adresses email jetables sont refusées à l'inscription.
 5. **Mentions légales** : renseignez Éditeur, Adresse, Email et Hébergeur dans
    Administration → Paramètres → « Mentions légales » (obligatoire en France avant
    toute exploitation commerciale) et relisez la politique de confidentialité.

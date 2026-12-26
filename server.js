@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS users(
  id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL DEFAULT '',
  name TEXT NOT NULL, dob TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT 'user',
  status TEXT NOT NULL DEFAULT 'active', email_verified INTEGER NOT NULL DEFAULT 0,
- verify_token TEXT DEFAULT '', reset_token TEXT DEFAULT '', reset_expires INTEGER DEFAULT 0,
+ verify_token TEXT DEFAULT '', verify_sent_at INTEGER DEFAULT 0, reset_token TEXT DEFAULT '', reset_expires INTEGER DEFAULT 0,
  signup_ip TEXT DEFAULT '', device_id TEXT DEFAULT '', flagged INTEGER NOT NULL DEFAULT 0,
  referral_code TEXT DEFAULT '', referred_by INTEGER NOT NULL DEFAULT 0,
  provider TEXT DEFAULT '', provider_id TEXT DEFAULT '',
@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS audit_logs(
   if (!userCols.includes('referred_by')) db.exec("ALTER TABLE users ADD COLUMN referred_by INTEGER NOT NULL DEFAULT 0");
   if (!userCols.includes('provider')) db.exec("ALTER TABLE users ADD COLUMN provider TEXT DEFAULT ''");
   if (!userCols.includes('provider_id')) db.exec("ALTER TABLE users ADD COLUMN provider_id TEXT DEFAULT ''");
+  if (!userCols.includes('verify_sent_at')) db.exec("ALTER TABLE users ADD COLUMN verify_sent_at INTEGER DEFAULT 0");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_provider ON users(provider, provider_id) WHERE provider<>''");
 }
 
@@ -116,6 +117,7 @@ function freshRefCode() {
 const hashPw = (pw) => { const s = uid(16); return s + ':' + crypto.scryptSync(pw, s, 64).toString('hex'); };
 const checkPw = (pw, stored) => { try { const [s, h] = stored.split(':'); return crypto.timingSafeEqual(Buffer.from(h, 'hex'), crypto.scryptSync(pw, s, 64)); } catch { return false; } };
 const sha = (t) => crypto.createHash('sha256').update(t).digest('hex');
+const DISPOSABLE_MAIL_DOMAINS = ['mailinator.com', 'guerrillamail.com', 'guerrillamailbox.com', 'temp-mail.org', 'temp-mail.io', '10minutemail.com', 'yopmail.com', 'throwaway.email', 'trashmail.com', 'fakeinbox.com', 'mintemail.com', 'maildrop.cc'];
 const eur = (c) => (c / 100).toFixed(2).replace('.', ',') + ' €';
 const getSetting = (k, d) => { const r = db.prepare('SELECT value FROM settings WHERE key=?').get(k); return r ? r.value : d; };
 const setSetting = (k, v) => db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, String(v));
@@ -234,6 +236,27 @@ function isHttpsReq(req) {
 function validHttpUrl(u) {
   if (!u) return true;
   try { const x = new URL(u); return x.protocol === 'http:' || x.protocol === 'https:'; } catch { return false; }
+}
+
+function mailConfigured() { return !!(process.env.SMTP_HOST || process.env.MAIL_WEBHOOK_URL); }
+async function sendVerifyMail(u) {
+  if (!u || u.email_verified) return false;
+  const t = uid(24);
+  db.prepare('UPDATE users SET verify_token=?, verify_sent_at=? WHERE id=?').run(sha(t), now(), u.id);
+  try { return await sendMail(u.email, 'Vérifiez votre email RavenCash',
+    'Bonjour,\r\n\r\nConfirmez votre adresse email pour activer les récompenses RavenCash :\r\n' + APP_BASE + '/#/verify/' + t + '\r\n\r\nSi vous n’êtes pas à l’origine de cette inscription, ignorez cet email.'); }
+  catch (e) { console.error('[RavenCash] Échec envoi email de vérification:', e.message); return false; }
+}
+/* Bot de vérification email : renvoie automatiquement le lien aux comptes non vérifiés
+   (inscrits depuis plus d'1 h, dernier envoi il y a plus de 24 h, compte de moins de 7 jours).
+   Ne fait rien tant que la messagerie du serveur n'est pas configurée. */
+async function verifyBot() {
+  try {
+    if (!mailConfigured()) return;
+    const t = now();
+    const rows = db.prepare("SELECT * FROM users WHERE email_verified=0 AND status='active' AND created_at < ? AND created_at > ? AND (verify_sent_at IS NULL OR verify_sent_at=0 OR verify_sent_at < ?) LIMIT 50").all(t - 3600e3, t - 7 * 86400e3, t - 86400e3);
+    for (const u of rows) await sendVerifyMail(u);
+  } catch (e) { console.error('[RavenCash] Bot vérification email:', e.message); }
 }
 
 /* Parrainage : bonus filleul + bonus parrain, une seule fois par filleul, uniquement
@@ -576,6 +599,7 @@ async function api(req, res, url) {
     const email = str(body.email, 254).trim().toLowerCase(), password = str(body.password), name = str(body.name, 60).trim(), dob = str(body.dob, 20), device_id = str(body.device_id, 100);
     if (!body.accept_terms) return sj(400, { error: 'Vous devez accepter les conditions d\u2019utilisation.' });
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return sj(400, { error: 'Adresse email invalide.' });
+    if (DISPOSABLE_MAIL_DOMAINS.includes((email.split('@')[1] || '').toLowerCase())) return sj(400, { error: 'Les adresses email jetables ne sont pas acceptées : utilise une vraie adresse email.' });
     if (password.length < 8) return sj(400, { error: 'Mot de passe : 8 caractères minimum.' });
     if (ageOf(dob) < 16) return sj(400, { error: 'RavenCash est réservé aux personnes de 16 ans et plus (conditions des partenaires).' });
     if (db.prepare('SELECT id FROM users WHERE email=?').get(email)) return sj(409, { error: 'Un compte existe déjà avec cet email.' });
@@ -596,6 +620,7 @@ async function api(req, res, url) {
     try { mailSent = await sendMail(email, 'Vérifiez votre email RavenCash',
       'Bonjour,\r\n\r\nConfirmez votre adresse email pour activer les récompenses RavenCash :\r\n' + APP_BASE + '/#/verify/' + token + '\r\n\r\nSi vous n\u2019êtes pas à l\u2019origine de cette inscription, ignorez cet email.'); }
     catch (e) { console.error('[RavenCash] Échec envoi email de vérification:', e.message); }
+    if (mailSent) db.prepare('UPDATE users SET verify_sent_at=? WHERE id=?').run(now(), id);
     return sj(201, { ok: true, token: sessionToken, mail_sent: mailSent, flagged: !!flagged, is_first_admin: isFirst, user: pubUser(db.prepare('SELECT * FROM users WHERE id=?').get(id)),
       message: isFirst ? 'Compte administrateur créé Vous êtes connecté.' : mailSent ? 'Compte créé Un email de vérification vient de vous être envoyé.' : 'Compte créé Vous êtes connecté, bienvenue !' });
   }
@@ -704,6 +729,13 @@ async function api(req, res, url) {
     const id = db.prepare('INSERT INTO support_messages(user_id,subject,message,created_at) VALUES(?,?,?,?)').run(user.id, subject, message, now()).lastInsertRowid;
     notify(user.id, 'Message envoyé à l\u2019assistance', 'Votre demande #' + id + ' a bien été transmise.');
     return sj(201, { ok: true, id });
+  }
+  if (P === '/api/auth/resend-verify' && M === 'POST') {
+    if (rateLimited('resend-verify:' + user.id, 3, 3600e3)) return sj(429, { error: 'Trop de demandes. Réessaie plus tard.' });
+    if (user.email_verified) return sj(200, { ok: true, message: 'Ton email est déjà vérifié.' });
+    if (!mailConfigured()) return sj(503, { error: 'Messagerie pas encore configurée par l’administration : la vérification par email arrivera bientôt.' });
+    const sent = await sendVerifyMail(user);
+    return sent ? sj(200, { ok: true, message: 'Email de vérification renvoyé — vérifie ta boîte (et les indésirables).' }) : sj(503, { error: 'Envoi impossible pour le moment, réessaie plus tard.' });
   }
   if (P === '/api/change-password' && M === 'POST') {
     if (!checkPw(str(body.current), user.password_hash)) return sj(401, { error: 'Mot de passe actuel incorrect.' });
@@ -1122,7 +1154,9 @@ async function postback(req, res, slug) {
 }
 
 /* Synchro automatique des fournisseurs API toutes les 20 minutes. */
+setTimeout(() => { verifyBot(); }, 5000);
 setInterval(() => {
+  verifyBot();
   try {
     for (const p of db.prepare("SELECT * FROM providers WHERE integration_type='api' AND enabled=1 AND api_url<>''").all())
       syncProviderOffers(p).catch(e => console.error('[RavenCash] Synchro ' + p.slug + ':', e.message));

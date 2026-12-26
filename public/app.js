@@ -35,8 +35,8 @@ function renderNav(){
 async function getPublic(){ if (!PUB) PUB = await api('/api/public'); return PUB; }
 function needAuth(){ if (!ME) { location.hash = '#/connexion'; return true; } return false; }
 function verifyBanner(){
- if (!ME || ME.email_verified || !SETTINGS.require_verified) return '';
- return `<div class="alert warn">📧 <strong>Email non vérifié</strong> — clique le lien reçu par email (ou demande à l'assistance).</div>`;
+ if (!ME || ME.email_verified) return '';
+ return `<div class="alert warn">📧 <strong>Email non vérifié</strong>${SETTINGS.require_verified ? ' — clique le lien reçu par email pour débloquer les missions.' : ' — clique le lien reçu par email, ou renvoie-toi l’email :'}<button class="btn sm" data-resend-verify style="margin-left:8px">Renvoyer l’email</button></div>`;
 }
 
 /* ---------- Pages publiques ---------- */
@@ -643,6 +643,13 @@ async function route(){
 }
 const burgerBtn = $('#burger');
 burgerBtn.onclick = ()=>{ const open = $('#mainnav').classList.toggle('open'); burgerBtn.setAttribute('aria-expanded', open ? 'true' : 'false'); };
+document.addEventListener('click', async e=>{
+ const b = e.target.closest('[data-resend-verify]'); if (!b) return;
+ b.disabled = true; const old = b.textContent; b.textContent = 'Envoi…';
+ try { const r = await api('/api/auth/resend-verify', {method:'POST', body:{}}); toast(r.message); }
+ catch (err) { toast(err.message); }
+ b.disabled = false; b.textContent = old;
+});
 document.addEventListener('click', e=>{ if (e.target.closest('#mainnav a')){ $('#mainnav').classList.remove('open'); burgerBtn.setAttribute('aria-expanded','false'); } });
 /* Six têtes de corbeau : à chaque changement de page, trois corbeaux sortent
    du bord gauche et trois du bord droit, regardent vite autour (comme pour

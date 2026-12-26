@@ -485,6 +485,9 @@ test('mission validée (postback) : revenu propriétaire, paiement + points util
     // Trésorerie à 0 au départ : aucun euro promis à l'utilisatrice, seuls des points
     const st0 = await req(base, '/api/admin/settings', { method: 'GET', token: adminTok });
     assert.equal(st0.body.treasury_cents, 0);
+    // Le bot vérifie les emails dès l'inscription : adresses jetables refusées
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Jetable', email: 'jetable@mailinator.com', password: 'password123', dob: '1995-05-05', accept_terms: true } });
+    assert.equal(r.status, 400, 'email jetable refusé');
     r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Joueuse Pts', email: 'joueuse@test.fr', password: 'password123', dob: '1995-05-05', accept_terms: true } });
     assert.equal(r.status, 201, JSON.stringify(r.body));
     const userTok = r.body.token, userId = r.body.user.id;
@@ -508,6 +511,9 @@ test('mission validée (postback) : revenu propriétaire, paiement + points util
     assert.equal(me.body.user.points, 80, JSON.stringify(me.body.user));
     assert.equal(me.body.user.balance_cents, 0, 'la mission ne paie aucun euro');
     assert.equal(me.body.user.total_earned_cents, 0);
+    // Renvoi de vérification : sans messagerie configurée, réponse propre 503 (le bot ne simule rien)
+    const rv = await req(base, '/api/auth/resend-verify', { method: 'POST', token: userTok, body: {} });
+    assert.equal(rv.status, 503, JSON.stringify(rv.body));
     // Classements hebdomadaire et mensuel : 1re avec 80 pts
     lb = await req(base, '/api/leaderboard?type=weekly', { token: userTok });
     assert.equal(lb.body.rows[0].points, 80);
