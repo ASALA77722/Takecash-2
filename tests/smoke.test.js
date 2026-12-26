@@ -454,3 +454,61 @@ test('connexion sociale (OAuth) : redirection prestataires et callback', async (
     assert.ok((q.headers.get('set-cookie') || '').includes('Max-Age=2592000'), 'connexion avec souvenir : 30 jours');
   } finally { proc.kill(); }
 });
+
+test('mission validée (postback) : revenu propriétaire, paiement + points utilisatrice, classements et objectif collectif', async () => {
+  const { proc, base } = await startServer(3193);
+  try {
+    let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Admin Pts', email: 'admin-pts@test.fr', password: 'password123', dob: '1990-01-01', accept_terms: true } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const adminTok = r.body.token;
+    // Fournisseur automatique : il paie 100 c par mission, la mission récompense 80 c (= 80 pts)
+    r = await req(base, '/api/admin/providers', { method: 'POST', token: adminTok, body: { slug: 'partenaire-pts', name: 'Partenaire Points', requires_cash_rewards: true, enabled: true, validation_mode: 'postback', integration_type: 'missions', postback_auth: 'token', postback_secret: 'secret-pts-test', payout_cents: 100 } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const provId = r.body.id;
+    const pub = (await req(base, '/api/public')).body;
+    const catId = pub.categories.find(c => c.slug === 'videos').id;
+    r = await req(base, '/api/admin/missions', { method: 'POST', token: adminTok, body: { title: 'Mission points', description: 'Chaîne complète', reward_cents: 80, conditions: 'Validation postback', provider_id: provId, category_id: catId } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const missionId = r.body.id;
+    // Trésorerie à 0 au départ : le revenu partenaire (100 c) finance seul la récompense (80 c)
+    const st0 = await req(base, '/api/admin/settings', { method: 'GET', token: adminTok });
+    assert.equal(st0.body.treasury_cents, 0);
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Joueuse Pts', email: 'joueuse@test.fr', password: 'password123', dob: '1995-05-05', accept_terms: true } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const userTok = r.body.token, userId = r.body.user.id;
+    r = await req(base, '/api/missions/start', { method: 'POST', token: userTok, body: { mission_id: missionId } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const ext = r.body.external_id; assert.ok(ext);
+    // Avant validation : aucun point, classement vide
+    let lb = await req(base, '/api/leaderboard?type=weekly', { token: userTok });
+    assert.equal(lb.body.rows.length, 0);
+    let me = await req(base, '/api/me', { token: userTok });
+    assert.equal(me.body.user.points, 0);
+    // Le partenaire valide (postback signé par token)
+    const pbBody = JSON.stringify({ external_id: ext, user_id: userId, status: 'validated', token: 'secret-pts-test' });
+    let pb = await fetch(base + '/api/postback/partenaire-pts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: pbBody });
+    assert.equal(pb.status, 200, await pb.text());
+    // Rejeu du postback : aucun double crédit, aucuns points en double
+    pb = await fetch(base + '/api/postback/partenaire-pts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: pbBody });
+    assert.equal((await pb.json()).duplicate, true);
+    // Utilisatrice : +80 c sur le portefeuille et 80 points
+    me = await req(base, '/api/me', { token: userTok });
+    assert.equal(me.body.user.points, 80, JSON.stringify(me.body.user));
+    assert.equal(me.body.user.balance_cents, 80);
+    assert.equal(me.body.user.total_earned_cents, 80);
+    // Classements hebdomadaire et mensuel : 1re avec 80 pts
+    lb = await req(base, '/api/leaderboard?type=weekly', { token: userTok });
+    assert.equal(lb.body.rows[0].points, 80);
+    assert.equal(lb.body.mine.rank, 1);
+    lb = await req(base, '/api/leaderboard?type=monthly', { token: userTok });
+    assert.equal(lb.body.mine.points, 80);
+    // Objectif collectif : +80 pts, 1 participante
+    const coll = await req(base, '/api/collective', { token: userTok });
+    assert.equal(coll.body.points, 80);
+    assert.equal(coll.body.participants, 1);
+    // Propriétaire : revenu 100 c encaissé, trésorerie 0 - 80 + 100 = 20 c (sa marge)
+    const st = await req(base, '/api/admin/settings', { method: 'GET', token: adminTok });
+    assert.equal(st.body.treasury_cents, 20, JSON.stringify(st.body));
+    assert.equal(st.body.raw.revenue_total_cents, '100');
+  } finally { proc.kill(); }
+});

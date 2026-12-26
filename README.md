@@ -165,3 +165,21 @@ répond proprement « pas encore activée par l'administrateur ».
 
 **Se souvenir de moi** (coché par défaut sur la page de connexion) : session de
 30 jours, le site reste connecté entre les visites. Décoché : session de 1 jour.
+
+## Chaîne d'une mission validée (argent → points → classements)
+
+Quand une mission est validée (postback automatique du partenaire, ou validation
+manuelle par l'admin), tout se fait en une seule étape :
+1. le **revenu du partenaire** (`payout_cents` du fournisseur, ou `revenue_cents`
+   du postback) entre dans la trésorerie RavenCash ;
+2. la **récompense est créditée** au portefeuille de l'utilisatrice ;
+3. la **marge** (revenu − récompense) reste dans la trésorerie — c'est votre gain.
+   Si le revenu du partenaire est inférieur à la récompense, la différence doit
+   être couverte par la trésorerie (Administration → Paramètres) : sinon le
+   crédit est différé et rien n'est perdu, il suffit de ré-alimenter puis de
+   re-valider ;
+4. les **points** de la mission (égaux à la récompense en centimes) sont comptés
+   pour le **classement hebdomadaire/mensuel**, le **palier personnel** et
+   l'**objectif collectif du mois** — calculés en direct depuis les conversions
+   validées, donc toujours cohérents (une conversion annulée par l'admin retire
+   aussi ses points).

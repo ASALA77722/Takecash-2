@@ -262,11 +262,16 @@ function maybeReferralRewards(filleulId) {
   pay(parrain.id, getSetting('referral_parrain_cents', 50), 'referral_parrain', 'Bonus parrainage — première mission validée de ' + filleul.name);
 }
 
-/* Récompense différée : la trésorerie doit couvrir la promesse avant tout crédit. */
+/* Validation d'une mission : l'argent du partenaire (revenue) entre dans la
+   trésorerie, la récompense est créditée à l'utilisateur, la marge
+   (revenu - récompense) reste dans la trésorerie. Les points de la conversion
+   comptent alors automatiquement pour les classements et l'objectif collectif
+   (ils sont calculés depuis les conversions validées). Crédit différé seulement
+   si trésorerie + revenu du partenaire ne couvrent pas la récompense. */
 function validateConversion(conv, revenueCents) {
   revenueCents = Math.max(0, Math.round(+revenueCents || 0));
   const treasury = parseInt(getSetting('treasury_cents', '0'), 10);
-  if (treasury < conv.reward_cents) {
+  if (treasury + revenueCents < conv.reward_cents) {
     db.prepare("UPDATE conversions SET status='pending', note='Trésorerie insuffisante : crédit différé (protection RavenCash)' WHERE id=?").run(conv.id);
     notify(conv.user_id, 'Récompense en attente', 'Votre mission est validée mais son crédit est différé par protection de trésorerie.');
     return { ok: false, reason: 'treasury' };
@@ -276,8 +281,8 @@ function validateConversion(conv, revenueCents) {
   db.prepare("UPDATE conversions SET status='validated', revenue_cents=?, validated_at=?, note='' WHERE id=?").run(revenueCents, now(), conv.id);
   db.prepare('UPDATE users SET pending_cents=MAX(pending_cents-?,0), total_earned_cents=total_earned_cents+? WHERE id=?')
     .run(conv.reward_cents, conv.reward_cents, conv.user_id);
-  ledger(conv.user_id, 'mission', conv.reward_cents, 'Récompense mission validée', 'conv:' + conv.id);
-  notify(conv.user_id, 'Récompense créditée', `Vous avez gagné ${eur(conv.reward_cents)} pour votre mission validée.`);
+  ledger(conv.user_id, 'mission', conv.reward_cents, `Récompense mission validée (+${(conv.points || 0).toLocaleString('fr-FR')} pts)`, 'conv:' + conv.id);
+  notify(conv.user_id, 'Récompense créditée', `Vous avez gagné ${eur(conv.reward_cents)} (+${(conv.points || 0).toLocaleString('fr-FR')} pts) pour votre mission validée : ces points comptent pour le classement et l'objectif collectif !`);
   maybeReferralRewards(conv.user_id);
   try {
     const goal = Math.max(0, Math.round(+getSetting('collective_goal_points', 550000) || 0));

@@ -119,7 +119,7 @@ async function vMissions(){
  const pub = await getPublic();
  let pending = [];
  if (ME) { try { pending = (await api('/api/wallet')).conversions.filter(c=>c.status==='pending'); } catch{} }
- const pendingHtml = pending.length ? `<div class="alert"><strong>⏳ ${pending.length} mission(s) en attente :</strong><ul>${pending.map(c=>`<li>« ${esc(c.title)} » — ${eur(c.reward_cents)} ${c.validation_mode==='manuel'?`<button class="btn sm ghost" data-done="${c.id}">✅ J'ai terminé</button>`:''}</li>`).join('')}</ul></div>` : '';
+ const pendingHtml = pending.length ? `<div class="alert"><strong>⏳ ${pending.length} mission(s) en attente :</strong><ul>${pending.map(c=>`<li>« ${esc(c.title)} » — ${eur(c.reward_cents)} · ⭐ ${fmtPts(c.points)} pts ${c.validation_mode==='manuel'?`<button class="btn sm ghost" data-done="${c.id}">✅ J'ai terminé</button>`:''}</li>`).join('')}</ul></div>` : '';
  $('#app').innerHTML = `<h1>🎯 Missions</h1><p class="muted">✅ Mission validée par le partenaire = 💶 créditée automatiquement.</p>
  ${ME?verifyBanner():`<div class="alert">👋 <a href="#/connexion">Connecte-toi</a> pour démarrer une mission.</div>`}
   ${pendingHtml}
