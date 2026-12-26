@@ -59,22 +59,17 @@ Le jour où le site rapporte, migrer vers un VPS payant prend 10 minutes (sauveg
 Prérequis : un VPS Ubuntu 24.04, ton domaine créé, et un enregistrement DNS **A** qui pointe `@` (et `www`) vers l'adresse IP du VPS.
 
 ```bash
-# 1) Outils de base + Docker
-sudo apt update && sudo apt install -y git curl
-curl -fsSL https://get.docker.com | sh
-
-# 2) Récupérer le site
-git clone https://github.com/ASALA77722/Takecash-2.git ravencash
+# 1) Récupérer le site sur le VPS
+git clone --branch arena/18e6b143-takecash-2 https://github.com/ASALA77722/Takecash-2.git ravencash
 cd ravencash
 
-# 3) Configuration (à remplir, voir la liste ci-dessous)
-cp .env.example .env
-nano .env
+# 2) Installation automatique (Docker + site) — au 1er lancement, le script
+#    crée .env et s'arrête pour que tu le remplisses :
+./install.sh
+nano .env        # ← remplis DOMAIN, APP_URL, ADMIN_*, SMTP_* (voir le tableau ci-dessous)
 
-# 4) Lancer (application + HTTPS automatique via Caddy)
-sudo docker compose up -d --build
-
-# 5) Vérifier
+# 3) Relance : démarre le site + HTTPS automatique via Caddy, puis vérifie
+./install.sh
 sudo docker compose logs -f app
 ```
 
@@ -127,7 +122,7 @@ sudo docker compose start app
 ```bash
 cd ravencash
 git pull
-sudo docker compose up -d --build
+./install.sh
 ```
 
 ## 🛠️ En cas de problème
