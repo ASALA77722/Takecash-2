@@ -719,6 +719,8 @@ test('pack juridique : CGU « donations », version publique, preuve d’accepta
     assert.equal(pub.body.settings.legal_version, '24 décembre 2026', 'version légale exposée publiquement');
     const appJs = await (await fetch(base + '/app.js')).text();
     assert.match(appJs, /donations volontaires/i, 'les gains sont définis comme des donations dans les CGU');
+    assert.match(appJs, /bénévol/i, 'activité définie comme bénévole et gratuite dans les CGU');
+    assert.match(appJs, /renonce expressément à réclamer/i, 'renonciation à toute rémunération des bénévoles');
     assert.match(appJs, /Aucun droit acquis|aucun droit sur une somme/i, 'clause aucun droit acquis avant versement');
     assert.match(appJs, /openLegal\(/, 'lecture des textes en modale à l’inscription');
     let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Sans Accord', email: 'sans-accord@test.fr', password: 'RecetteForte42!', dob: '1995-01-01', accept_terms: false } });
