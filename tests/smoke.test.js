@@ -121,9 +121,19 @@ test('parcours complet de publication', async () => {
     r = await req(base, `/api/admin/conversions/${convId}`, { method: 'POST', token: adminTok, body: { action: 'validate', revenue_cents: 400 } });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     r = await req(base, '/api/wallet', { token: aliceTok });
-    assert.equal(r.body.user.balance_cents, 250);
+    assert.equal(r.body.user.balance_cents, 0, 'la mission validée ne paie aucun euro');
+    assert.equal(r.body.user.pending_cents, 0);
+    r = await req(base, '/api/me', { token: aliceTok });
+    assert.equal(r.body.user.points, 250, '250 pts comptés au classement');
 
-    // 4) Retraits : montant nul refusé, puis retrait réel payé par l'admin
+    // 4) C'est le classement qui paie : bonus hebdomadaire du 1er rang (300 c) depuis la trésorerie
+    await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { bonus_weekly_1: 300 } });
+    r = await req(base, '/api/admin/distribute-bonuses', { method: 'POST', token: adminTok, body: { period_type: 'weekly' } });
+    assert.equal(r.body.paid, 1, JSON.stringify(r.body));
+    r = await req(base, '/api/wallet', { token: aliceTok });
+    assert.equal(r.body.user.balance_cents, 300, 'payée par le classement, pas par la mission');
+
+    // 5) Retraits : montant nul refusé, puis retrait réel payé par l'admin
     await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { withdraw_min_cents: 200 } });
     r = await req(base, '/api/withdrawals', { method: 'POST', token: aliceTok, body: { amount_cents: 0, method: 'PayPal', method_detail: 'alice@test.fr' } });
     assert.equal(r.status, 400);
@@ -140,15 +150,15 @@ test('parcours complet de publication', async () => {
     assert.equal(r.body.raw.evil_key, undefined);
     assert.equal(r.body.raw.treasury_cents, '150');
 
-    // 6) Bonus différé faute de trésorerie puis versé au second essai (non perdu)
-    await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { bonus_weekly_1: 300 } });
-    r = await req(base, '/api/admin/distribute-bonuses', { method: 'POST', token: adminTok, body: { period_type: 'weekly' } });
+    // 6) Bonus mensuel différé faute de trésorerie puis versé au second essai (non perdu)
+    await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { bonus_monthly_1: 300 } });
+    r = await req(base, '/api/admin/distribute-bonuses', { method: 'POST', token: adminTok, body: { period_type: 'monthly' } });
     assert.equal(r.body.paid, 0); assert.equal(r.body.deferred, 1);
     await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { treasury_cents: 1000 } });
-    r = await req(base, '/api/admin/distribute-bonuses', { method: 'POST', token: adminTok, body: { period_type: 'weekly' } });
+    r = await req(base, '/api/admin/distribute-bonuses', { method: 'POST', token: adminTok, body: { period_type: 'monthly' } });
     assert.equal(r.body.paid, 1, JSON.stringify(r.body));
     r = await req(base, '/api/wallet', { token: aliceTok });
-    assert.equal(r.body.user.balance_cents, 350, '50 restants + 300 de bonus');
+    assert.equal(r.body.user.balance_cents, 400, '100 restants (300 - 200 retirés) + 300 de bonus mensuel');
 
     // 7) Anti-verrouillage : le dernier admin ne peut pas se rétrograder
     r = await req(base, `/api/admin/users/${adminId}`, { method: 'POST', token: adminTok, body: { role: 'user' } });
@@ -163,7 +173,7 @@ test('parcours complet de publication', async () => {
     assert.equal(r.status, 200);
     aliceTok = r.body.token; // nouvelle session (l'admin a révoqué les anciennes)
 
-    // 9) Postback token : mauvais token refusé, bon token crédite une fois, rejeu ignoré
+    // 9) Postback token : mauvais token refusé, bon token enregistre les points une fois, rejeu ignoré
     r = await req(base, '/api/admin/providers', { method: 'POST', token: adminTok, body: { slug: 'jeton-test', name: 'Réseau jeton', requires_cash_rewards: true, enabled: true, postback_auth: 'token', postback_secret: 'secret-test', payout_cents: 50 } });
     assert.equal(r.status, 201, JSON.stringify(r.body));
     const pb = (body) => fetch(base + '/api/postback/jeton-test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -175,7 +185,7 @@ test('parcours complet de publication', async () => {
     const pb2 = await pr.json();
     assert.equal(pb2.duplicate, true);
     r = await req(base, '/api/wallet', { token: aliceTok });
-    assert.equal(r.body.user.balance_cents, 470);
+    assert.equal(r.body.user.balance_cents, 400, 'postback = points seulement, solde inchangé');
 
     // 10) Emails réels via relais : vérification puis réinitialisation qui révoque les sessions
     r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Bob', email: 'bob@test.fr', password: 'password123', dob: '1988-03-03', accept_terms: true } });
@@ -337,7 +347,7 @@ test('classement collectif mensuel : objectif, séquestre, déblocage, distribut
     r = await req(base, '/api/admin/collective/distribute', { method: 'POST', token: adminTok, body: {} });
     assert.equal(r.body.paid, 1, JSON.stringify(r.body));
     r = await req(base, '/api/wallet', { token: aliceTok });
-    assert.equal(r.body.user.balance_cents, 100250, '250 de mission + 100 000 de prix collectif');
+    assert.equal(r.body.user.balance_cents, 100000, 'prix collectif seul : la mission ne paie pas en euros');
     r = await req(base, '/api/admin/collective/distribute', { method: 'POST', token: adminTok, body: {} });
     assert.equal(r.body.paid, 0);
     assert.equal(r.body.skipped, 1, 'idempotent : pas de double paiement');
@@ -400,14 +410,14 @@ test('parrainage : bonus à la première mission validée, sans doublon', async 
     };
     await validateOnce();
     r = await req(base, '/api/wallet', { token: filleuleTok });
-    assert.equal(r.body.user.balance_cents, 300, '250 de mission + 50 de bonus filleul');
+    assert.equal(r.body.user.balance_cents, 50, 'bonus filleul seul (la mission donne des points)');
     r = await req(base, '/api/wallet', { token: parrainTok });
     assert.equal(r.body.user.balance_cents, 50, 'bonus parrain crédité une fois');
 
     // Deuxième mission du filleul : aucun nouveau bonus parrainage
     await validateOnce();
     r = await req(base, '/api/wallet', { token: filleuleTok });
-    assert.equal(r.body.user.balance_cents, 550);
+    assert.equal(r.body.user.balance_cents, 50, '2e mission : aucun euro de plus, aucun nouveau bonus');
     r = await req(base, '/api/referral', { token: parrainTok });
     assert.equal(r.body.total_earned_cents, 50);
     assert.equal(r.body.filleuls[0].bonus_paid, true);
@@ -470,7 +480,7 @@ test('mission validée (postback) : revenu propriétaire, paiement + points util
     r = await req(base, '/api/admin/missions', { method: 'POST', token: adminTok, body: { title: 'Mission points', description: 'Chaîne complète', reward_cents: 80, conditions: 'Validation postback', provider_id: provId, category_id: catId } });
     assert.equal(r.status, 201, JSON.stringify(r.body));
     const missionId = r.body.id;
-    // Trésorerie à 0 au départ : le revenu partenaire (100 c) finance seul la récompense (80 c)
+    // Trésorerie à 0 au départ : aucun euro promis à l'utilisatrice, seuls des points
     const st0 = await req(base, '/api/admin/settings', { method: 'GET', token: adminTok });
     assert.equal(st0.body.treasury_cents, 0);
     r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Joueuse Pts', email: 'joueuse@test.fr', password: 'password123', dob: '1995-05-05', accept_terms: true } });
@@ -494,8 +504,8 @@ test('mission validée (postback) : revenu propriétaire, paiement + points util
     // Utilisatrice : +80 c sur le portefeuille et 80 points
     me = await req(base, '/api/me', { token: userTok });
     assert.equal(me.body.user.points, 80, JSON.stringify(me.body.user));
-    assert.equal(me.body.user.balance_cents, 80);
-    assert.equal(me.body.user.total_earned_cents, 80);
+    assert.equal(me.body.user.balance_cents, 0, 'la mission ne paie aucun euro');
+    assert.equal(me.body.user.total_earned_cents, 0);
     // Classements hebdomadaire et mensuel : 1re avec 80 pts
     lb = await req(base, '/api/leaderboard?type=weekly', { token: userTok });
     assert.equal(lb.body.rows[0].points, 80);
@@ -506,9 +516,17 @@ test('mission validée (postback) : revenu propriétaire, paiement + points util
     const coll = await req(base, '/api/collective', { token: userTok });
     assert.equal(coll.body.points, 80);
     assert.equal(coll.body.participants, 1);
-    // Propriétaire : revenu 100 c encaissé, trésorerie 0 - 80 + 100 = 20 c (sa marge)
+    // C'est le classement qui paie : bonus hebdomadaire de la 1re (50 c) depuis la trésorerie
+    await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { bonus_weekly_1: 50 } });
+    const dist = await req(base, '/api/admin/distribute-bonuses', { method: 'POST', token: adminTok, body: { period_type: 'weekly' } });
+    assert.equal(dist.body.paid, 1, JSON.stringify(dist.body));
+    me = await req(base, '/api/me', { token: userTok });
+    assert.equal(me.body.user.balance_cents, 50, 'payée par le classement, pas par la mission');
+    assert.equal(me.body.user.total_earned_cents, 50);
+    // Propriétaire : revenu partenaire 100 c conservé en trésorerie, moins le prix du classement (50 c)
     const st = await req(base, '/api/admin/settings', { method: 'GET', token: adminTok });
-    assert.equal(st.body.treasury_cents, 20, JSON.stringify(st.body));
+    assert.equal(st.body.treasury_cents, 50, JSON.stringify(st.body.treasury_cents));
     assert.equal(st.body.raw.revenue_total_cents, '100');
+    assert.equal(st.body.raw.treasury_cents, '50');
   } finally { proc.kill(); }
 });

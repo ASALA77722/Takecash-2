@@ -97,8 +97,8 @@ async function vHome(){
  const missions = pub.categories.flatMap(c => c.missions).slice(0, 6);
  $('#app').innerHTML = `
  <section class="hero">
- <h1>Gagnez des <span class="green">euros</span> avec des missions simples</h1>
- <p>📺 Sondages, jeux, vidéos : mission validée = 💶 sur ton portefeuille.</p>
+ <h1>Fais des missions, gagne des <span class="green">points</span></h1>
+ <p>📺 Sondages, jeux, vidéos : mission validée = ⭐ des points. 🏆 Le classement paie les meilleurs en euros !</p>
  <div class="rowflex" style="justify-content:center">
  ${ME ? `<a class="btn" href="#/dashboard">👋 Mon tableau de bord</a>` : `<a class="btn" href="#/inscription">🚀 Inscription gratuite</a><a class="btn ghost" href="#/connexion">👋 Connexion</a>`}
  <a class="btn ghost" href="#/missions">👀 Voir les missions</a>
@@ -111,7 +111,7 @@ async function vHome(){
  <div class="card center"><div class="big-emoji">🎯</div><h3>2 · Fais une mission</h3></div>
  <div class="card center"><div class="big-emoji">💸</div><h3>3 · Retire tes gains</h3><p class="muted small" style="margin:0">dès ${eur(pub.settings.withdraw_min_cents)}</p></div>
  </div>
- ${missions.length ? `<h2 class="center">🎁 Missions du moment</h2><div class="grid g3">${missions.map(m=>`<div class="card mission-card"><div><span class="badge">Partenaire · ${esc(m.provider_name)}</span></div><h3>${esc(m.title)}</h3><div class="rowflex" style="justify-content:space-between;margin-top:auto"><span class="reward">${eur(m.reward_cents)}</span><a class="btn sm" href="#/missions">👀 Voir</a></div></div>`).join('')}</div>` : ''}`;
+ ${missions.length ? `<h2 class="center">🎁 Missions du moment</h2><div class="grid g3">${missions.map(m=>`<div class="card mission-card"><div><span class="badge">Partenaire · ${esc(m.provider_name)}</span></div><h3>${esc(m.title)}</h3><div class="rowflex" style="justify-content:space-between;margin-top:auto"><span class="reward">⭐ ${fmtPts(m.points)} pts</span><a class="btn sm" href="#/missions">👀 Voir</a></div></div>`).join('')}</div>` : ''}`;
 }
 const CAT_ICONS = { videos:'📺', sondages:'📋', jeux:'🎮', visites:'🌐', offres:'🎁' };
 const catIcon = c => CAT_ICONS[c.slug] || '🎯';
@@ -119,8 +119,8 @@ async function vMissions(){
  const pub = await getPublic();
  let pending = [];
  if (ME) { try { pending = (await api('/api/wallet')).conversions.filter(c=>c.status==='pending'); } catch{} }
- const pendingHtml = pending.length ? `<div class="alert"><strong>⏳ ${pending.length} mission(s) en attente :</strong><ul>${pending.map(c=>`<li>« ${esc(c.title)} » — ${eur(c.reward_cents)} · ⭐ ${fmtPts(c.points)} pts ${c.validation_mode==='manuel'?`<button class="btn sm ghost" data-done="${c.id}">✅ J'ai terminé</button>`:''}</li>`).join('')}</ul></div>` : '';
- $('#app').innerHTML = `<h1>🎯 Missions</h1><p class="muted">✅ Mission validée par le partenaire = 💶 créditée automatiquement.</p>
+ const pendingHtml = pending.length ? `<div class="alert"><strong>⏳ ${pending.length} mission(s) en attente :</strong><ul>${pending.map(c=>`<li>« ${esc(c.title)} » — ⭐ ${fmtPts(c.points)} pts ${c.validation_mode==='manuel'?`<button class="btn sm ghost" data-done="${c.id}">✅ J'ai terminé</button>`:''}</li>`).join('')}</ul></div>` : '';
+ $('#app').innerHTML = `<h1>🎯 Missions</h1><p class="muted">✅ Mission validée par le partenaire = ⭐ des points pour le classement.</p>
  ${ME?verifyBanner():`<div class="alert">👋 <a href="#/connexion">Connecte-toi</a> pour démarrer une mission.</div>`}
   ${pendingHtml}
   ${(pub.providers||[]).filter(p=>p.integration_type==='offerwall').map(p=>`<section><h2>🎁 ${esc(p.name)}</h2>${ME?`<div class="card" style="padding:8px"><iframe title="Offres ${esc(p.name)}" src="${esc((p.wall_url||'').replaceAll('{user_id}',ME.id).replaceAll('{subid}',ME.id))}" style="width:100%;height:640px;border:0;border-radius:10px" loading="lazy" sandbox="allow-scripts allow-same-origin allow-popups allow-forms"></iframe></div>`:`<div class="card muted">👋 Connecte-toi pour voir les offres.</div>`}</section>`).join('')}
@@ -128,8 +128,8 @@ async function vMissions(){
  <div class="grid g3">${c.missions.map(m=>`<article class="card mission-card">
  <div><span class="badge">Partenaire · ${esc(m.provider_name)}</span></div>
  <h3>${esc(m.title)}</h3><p class="muted" style="margin:0">${esc(m.description)}</p>
- <p class="small muted">⏱️ ${esc(m.duration||'—')} · ⭐ ${m.points} pts<br> 📜 ${esc(m.conditions||'Conditions du partenaire')}</p>
- <div class="rowflex" style="justify-content:space-between;margin-top:auto"><span class="reward">${eur(m.reward_cents)}</span>
+ <p class="small muted">⏱️ ${esc(m.duration||'—')}<br> 📜 ${esc(m.conditions||'Conditions du partenaire')}</p>
+ <div class="rowflex" style="justify-content:space-between;margin-top:auto"><span class="reward">⭐ ${fmtPts(m.points)} pts</span>
  <button class="btn sm" data-start="${m.id}">🚀 Démarrer</button></div></article>`).join('') || '<p class="muted">⏳ Rien pour le moment dans cette catégorie…</p>'}</div></section>`).join('')}`;
  document.querySelectorAll('[data-done]').forEach(b=>b.onclick=async()=>{ b.disabled=true; b.textContent='Envoi…';
  try{ const r=await api(`/api/conversions/${b.dataset.done}/complete`,{method:'POST',body:{}}); toast(r.message); vMissions(); }
@@ -167,8 +167,8 @@ async function vLeaderboard(){
  <p class="muted small center" style="margin-top:12px">${hasBonus ? `Podium : 1er <strong>${eur(bonuses[0])}</strong> · 2e <strong>${eur(bonuses[1])}</strong> · 3e <strong>${eur(bonuses[2])}</strong> — en plus de tes gains de missions.` : 'Aucun bonus de podium configuré pour cette période : seuls tes gains de missions comptent.'}</p>
  <div class="alert">👥 <strong>Défi collectif :</strong> débloquelez ensemble les 1 000 prix du <a href="#/collectif"><strong>classement collectif</strong></a> →</div>
  ${podium.length?`<div class="podium">${podium.map(p=>`<div class="pod ${p.rank===1?'first':''}"><div class="place">${medalEmoji(p.rank)||p.rank}</div><strong>${esc(p.name)}</strong><br><span class="pts">${fmtPts(p.points)} pts</span>${bonuses[p.rank-1]>0?`<br><span class="muted small">Bonus : ${eur(bonuses[p.rank-1])}</span>`:''}</div>`).join('')}</div>`:''}
- <div class="card"><table><tr><th>#</th><th>Joueur</th><th>Points</th><th>Gains</th></tr>
- ${d.rows.slice(0,20).map(r=>`<tr ${ME&&r.user_id===ME.id?'style="background:#14251a"':''}><td>${medalEmoji(r.rank)} ${r.rank}</td><td>${esc(r.name)}${ME&&r.user_id===ME.id?' (vous)':''}</td><td><strong>${fmtPts(r.points)}</strong></td><td>${eur(r.earned_cents)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">⏳ Aucune mission validée pour le moment…</td></tr>'}
+ <div class="card"><table><tr><th>#</th><th>Joueur</th><th>Points</th></tr>
+ ${d.rows.slice(0,20).map(r=>`<tr ${ME&&r.user_id===ME.id?'style="background:#14251a"':''}><td>${medalEmoji(r.rank)} ${r.rank}</td><td>${esc(r.name)}${ME&&r.user_id===ME.id?' (vous)':''}</td><td><strong>${fmtPts(r.points)}</strong></td></tr>`).join('') || '<tr><td colspan="3" class="muted">⏳ Aucune mission validée pour le moment…</td></tr>'}
  </table></div>
  ${mineLine}`;
  document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{ type=b.dataset.t; sessionStorage.setItem('tc_lb',type); draw(); });
@@ -306,7 +306,7 @@ async function vDashboard(){
  $('#app').innerHTML = `<h1>👋 Salut ${esc(ME.name.split(' ')[0])} !</h1>${verifyBanner()}
  <div class="grid g4">
  <div class="card stat"><span>Solde</span><b class="green" id="dash-balance">${eur(w.user.balance_cents)}</b></div>
- <div class="card stat"><span>En attente</span><b>${eur(w.user.pending_cents)}</b></div>
+ <div class="card stat"><span>Points</span><b>⭐ ${fmtPts(w.palier? w.palier.points:0)}</b></div>
  <div class="card stat"><span>Gains totaux</span><b>${eur(w.user.total_earned_cents)}</b></div>
  <div class="card stat"><span>Classement</span><b>${mine?'#'+mine.rank:'—'}</b><span class="muted">${mine?'⭐ '+mine.points+' pts':'🚀 Lance ta 1re mission !'}</span></div>
  </div>
@@ -315,7 +315,7 @@ async function vDashboard(){
  <a class="btn ${canWithdraw?'':'ghost'}" href="#/portefeuille">${canWithdraw?'💸 Retirer':'Portefeuille'}</a></div>
  <div class="progress" style="margin-top:12px"><i style="width:${Math.min(100, w.user.balance_cents/min*100)}%"></i></div></div>
  <div class="grid g2" style="margin-top:16px">
- <div class="card"><div class="big-emoji">🎁</div><h3>Missions</h3><p class="muted">jusqu'à ${eur(Math.max(0,...(await getPublic()).categories.flatMap(c=>c.missions).map(m=>m.reward_cents)))} / mission</p><a class="btn" href="#/missions">🚀 C'est parti !</a></div>
+ <div class="card"><div class="big-emoji">🎁</div><h3>Missions</h3><p class="muted">jusqu'à ${fmtPts(Math.max(0,...(await getPublic()).categories.flatMap(c=>c.missions).map(m=>m.points)))} pts / mission</p><a class="btn" href="#/missions">🚀 C'est parti !</a></div>
  <div class="card"><h3>💰 Derniers gains</h3>${recent.length?recent.map(t=>`<div class="notif"><div><strong>${t.amount_cents>=0?'+':''}${eur(t.amount_cents)}</strong> <span class="muted">${esc(t.description)}</span><br><span class="small muted">${dateFR(t.created_at)}</span></div></div>`).join(''):'<p class="muted">🚀 Lance ta première mission !</p>'}</div>
  </div>
  <div class="card" style="margin-top:16px"><h3>🔔 Notifications</h3>
@@ -333,7 +333,7 @@ async function vWallet(isHistory){
  $('#app').innerHTML = `<h1>${isHistory?'🧾 Historique':'💰 Portefeuille'}</h1>${verifyBanner()}
  <div class="grid g4">
  <div class="card stat"><span>Disponible</span><b class="green" id="wallet-balance">${eur(w.user.balance_cents)}</b></div>
- <div class="card stat"><span>En attente</span><b>${eur(w.user.pending_cents)}</b></div>
+ <div class="card stat"><span>Points</span><b>⭐ ${fmtPts(w.palier? w.palier.points:0)}</b></div>
  <div class="card stat"><span>Gains totaux</span><b>${eur(w.user.total_earned_cents)}</b></div>
  <div class="card stat"><span>Bonus</span><b>${eur(w.user.bonus_total_cents)}</b></div>
  </div>
@@ -352,8 +352,8 @@ async function vWallet(isHistory){
  <div class="card" style="overflow-x:auto"><table><tr><th>Date</th><th>Type</th><th>Description</th><th>Montant</th><th>Solde après</th></tr>
  ${w.transactions.map(t=>`<tr><td>${dateFR(t.created_at)}</td><td><span class="badge ${(t.kind==='bonus'||t.kind==='collective_bonus'||t.kind.startsWith('referral'))?'gold':''}">${esc(kindLabel(t.kind))}</span></td><td>${esc(t.description)}</td><td style="color:${t.amount_cents>=0?'var(--green)':'var(--red)'}"><strong>${t.amount_cents>=0?'+':''}${eur(t.amount_cents)}</strong></td><td>${eur(t.balance_after)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Aucune transaction.</td></tr>'}</table></div>
  <h2>✅ Tes missions</h2>
- <div class="card" style="overflow-x:auto"><table><tr><th>🎯 Mission</th><th>💶 Gain</th><th>Statut</th><th>📅 Date</th></tr>
- ${w.conversions.map(c=>`<tr><td>${esc(c.title)}</td><td>${eur(c.reward_cents)}</td><td>${statusBadge(c.status)}${c.note?`<br><span class="small muted">${esc(c.note)}</span>`:''}</td><td>${dateFR(c.created_at)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Aucune conversion.</td></tr>'}</table></div>
+ <div class="card" style="overflow-x:auto"><table><tr><th>🎯 Mission</th><th>⭐ Points</th><th>Statut</th><th>📅 Date</th></tr>
+ ${w.conversions.map(c=>`<tr><td>${esc(c.title)}</td><td>${c.status==='validated'?fmtPts(c.points)+' pts':'—'}</td><td>${statusBadge(c.status)}${c.note?`<br><span class="small muted">${esc(c.note)}</span>`:''}</td><td>${dateFR(c.created_at)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Aucune conversion.</td></tr>'}</table></div>
  ${isHistory?'':`<p style="margin-top:14px"><a href="#/historique">Voir l'historique complet →</a></p>`}`;
  animateMoney($('#wallet-balance'), w.user.balance_cents);
  const f = $('#f-withdraw'); if (f) f.onsubmit = async e=>{ e.preventDefault(); const fd=new FormData(e.target);
@@ -497,7 +497,7 @@ async function vAdmin(){
  <form id="f-mission" style="margin-top:16px"><h4>Nouvelle mission</h4>
  <label>Titre<input name="title" required></label><label>Fournisseur<select name="provider_id">${p.items.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
  <label>Catégorie<select name="category_id">${c.items.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
- <label>Récompense (€)<input name="reward" type="number" step="0.01" min="0.01" required></label>
+ <label>Valeur de la mission (€ partenaire) — donne autant de points à l'utilisateur<input name="reward" type="number" step="0.01" min="0.01" required></label>
  <label>Conditions affichées à l'utilisateur<input name="conditions"></label><label>Lien partenaire (macros acceptées : {user_id} {click_id})<input name="external_url" placeholder="https://partenaire.example/?uid={user_id}&click={click_id}"></label><button class="btn sm">Créer la mission</button></form></div>`;
  } else if (tab==='conversions'){
  const d = await api('/api/admin/conversions');

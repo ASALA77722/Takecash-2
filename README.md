@@ -166,20 +166,25 @@ répond proprement « pas encore activée par l'administrateur ».
 **Se souvenir de moi** (coché par défaut sur la page de connexion) : session de
 30 jours, le site reste connecté entre les visites. Décoché : session de 1 jour.
 
-## Chaîne d'une mission validée (argent → points → classements)
+## Chaîne d'une mission validée (points d'abord, le classement paie)
 
-Quand une mission est validée (postback automatique du partenaire, ou validation
-manuelle par l'admin), tout se fait en une seule étape :
-1. le **revenu du partenaire** (`payout_cents` du fournisseur, ou `revenue_cents`
-   du postback) entre dans la trésorerie RavenCash ;
-2. la **récompense est créditée** au portefeuille de l'utilisatrice ;
-3. la **marge** (revenu − récompense) reste dans la trésorerie — c'est votre gain.
-   Si le revenu du partenaire est inférieur à la récompense, la différence doit
-   être couverte par la trésorerie (Administration → Paramètres) : sinon le
-   crédit est différé et rien n'est perdu, il suffit de ré-alimenter puis de
-   re-valider ;
-4. les **points** de la mission (égaux à la récompense en centimes) sont comptés
-   pour le **classement hebdomadaire/mensuel**, le **palier personnel** et
-   l'**objectif collectif du mois** — calculés en direct depuis les conversions
-   validées, donc toujours cohérents (une conversion annulée par l'admin retire
-   aussi ses points).
+Le modèle est simple et il faut le garder en tête :
+1. Une mission validée (postback automatique du partenaire, ou validation
+   manuelle par l'admin) **ne paie aucun euro à l'utilisatrice** : elle reçoit
+   des **points** (égaux à la valeur de la mission en centimes), comptés pour le
+   classement hebdomadaire/mensuel, le palier personnel et l'objectif collectif
+   du mois — calculés en direct depuis les conversions validées (une conversion
+   annulée par l'admin retire aussi ses points) ;
+2. le **revenu du partenaire** (`payout_cents` du fournisseur, ou `revenue_cents`
+   du postback) entre intégralement dans la **trésorerie** RavenCash ;
+3. **l'euro arrive sur le portefeuille uniquement via les prix** : bonus de
+   podium hebdomadaire/mensuel (Administration → Paramètres → `bonus_weekly_*` /
+   `bonus_monthly_*`, distribués par l'admin), prix du classement collectif
+   (budget séquestré), récompense du palier si configurée, et bonus de
+   parrainage. C'est la trésorerie — alimentée par les revenus partenaires —
+   qui finance ces prix ; sans trésorerie suffisante, une distribution est
+   différée (jamais perdue) et se relance après alimentation.
+
+Donc pour que le site paie bien ses gagnants : configurez les bonus de podium
+et les `payout_cents` des fournisseurs à des montants cohérents (les prix
+distribués ne doivent pas dépasser durablement les revenus partenaires).

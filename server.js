@@ -262,27 +262,18 @@ function maybeReferralRewards(filleulId) {
   pay(parrain.id, getSetting('referral_parrain_cents', 50), 'referral_parrain', 'Bonus parrainage — première mission validée de ' + filleul.name);
 }
 
-/* Validation d'une mission : l'argent du partenaire (revenue) entre dans la
-   trésorerie, la récompense est créditée à l'utilisateur, la marge
-   (revenu - récompense) reste dans la trésorerie. Les points de la conversion
-   comptent alors automatiquement pour les classements et l'objectif collectif
-   (ils sont calculés depuis les conversions validées). Crédit différé seulement
-   si trésorerie + revenu du partenaire ne couvrent pas la récompense. */
+/* Validation d'une mission : l'utilisatrice ne reçoit AUCUN euro — seulement
+   des POINTS, comptés pour le classement hebdo/mensuel, le palier et l'objectif
+   collectif (calculés depuis les conversions validées). Le revenu du partenaire
+   entre intégralement dans la trésorerie : c'est elle qui finance les prix du
+   classement. L'euro n'arrive sur le portefeuille que via les bonus de
+   classement, les prix collectifs, le palier et le parrainage. */
 function validateConversion(conv, revenueCents) {
   revenueCents = Math.max(0, Math.round(+revenueCents || 0));
-  const treasury = parseInt(getSetting('treasury_cents', '0'), 10);
-  if (treasury + revenueCents < conv.reward_cents) {
-    db.prepare("UPDATE conversions SET status='pending', note='Trésorerie insuffisante : crédit différé (protection RavenCash)' WHERE id=?").run(conv.id);
-    notify(conv.user_id, 'Récompense en attente', 'Votre mission est validée mais son crédit est différé par protection de trésorerie.');
-    return { ok: false, reason: 'treasury' };
-  }
-  setSetting('treasury_cents', treasury - conv.reward_cents + revenueCents);
+  setSetting('treasury_cents', parseInt(getSetting('treasury_cents', '0'), 10) + revenueCents);
   setSetting('revenue_total_cents', parseInt(getSetting('revenue_total_cents', '0'), 10) + revenueCents);
   db.prepare("UPDATE conversions SET status='validated', revenue_cents=?, validated_at=?, note='' WHERE id=?").run(revenueCents, now(), conv.id);
-  db.prepare('UPDATE users SET pending_cents=MAX(pending_cents-?,0), total_earned_cents=total_earned_cents+? WHERE id=?')
-    .run(conv.reward_cents, conv.reward_cents, conv.user_id);
-  ledger(conv.user_id, 'mission', conv.reward_cents, `Récompense mission validée (+${(conv.points || 0).toLocaleString('fr-FR')} pts)`, 'conv:' + conv.id);
-  notify(conv.user_id, 'Récompense créditée', `Vous avez gagné ${eur(conv.reward_cents)} (+${(conv.points || 0).toLocaleString('fr-FR')} pts) pour votre mission validée : ces points comptent pour le classement et l'objectif collectif !`);
+  notify(conv.user_id, 'Mission validée', `+${(conv.points || 0).toLocaleString('fr-FR')} pts pour ta mission validée ! Ils comptent pour le classement et l'objectif collectif — les meilleurs sont payés en euros par le classement.`);
   maybeReferralRewards(conv.user_id);
   try {
     const goal = Math.max(0, Math.round(+getSetting('collective_goal_points', 550000) || 0));
@@ -421,7 +412,7 @@ function clearSessionCookie(res, req) { res.setHeader('Set-Cookie', sessionCooki
 /* Empreinte factice pour égaliser le temps de réponse quand l'email n'existe pas. */
 const DUMMY_HASH = hashPw('ravencash-temps-constant');
 const pubUser = (u) => u && ({ id: u.id, email: u.email, name: u.name, dob: u.dob, age: Math.max(0, ageOf(u.dob)), role: u.role, status: u.status, email_verified: !!u.email_verified,
-  balance_cents: u.balance_cents, pending_cents: u.pending_cents, total_earned_cents: u.total_earned_cents, bonus_total_cents: u.bonus_total_cents, flagged: u.flagged,
+  balance_cents: u.balance_cents, pending_cents: u.pending_cents, total_earned_cents: (u.total_earned_cents || 0) + (u.bonus_total_cents || 0), bonus_total_cents: u.bonus_total_cents, flagged: u.flagged,
   referral_code: u.referral_code || '', referred_by: u.referred_by || 0, provider: u.provider || '' });
 const applyMacros = (url, uid, ext) => (url || '').replaceAll('{user_id}', String(uid)).replaceAll('{subid}', String(uid)).replaceAll('{external_id}', String(ext || '')).replaceAll('{click_id}', String(ext || ''));
 const totalPoints = (uid) => db.prepare("SELECT COALESCE(SUM(points),0) p FROM conversions WHERE user_id=? AND status='validated'").get(uid).p;
@@ -778,8 +769,7 @@ async function api(req, res, url) {
     const ext = m.p_slug + '-' + uid(12);
     const id = db.prepare('INSERT INTO conversions(user_id,mission_id,provider_id,external_id,status,reward_cents,points,created_at) VALUES(?,?,?,?,?,?,?,?)')
       .run(user.id, m.id, m.provider_id, ext, 'pending', m.reward_cents, m.points, now()).lastInsertRowid;
-    db.prepare('UPDATE users SET pending_cents=pending_cents+? WHERE id=?').run(m.reward_cents, user.id);
-    notify(user.id, 'Mission démarrée', `« ${m.title} » — ${eur(m.reward_cents)} promis si le partenaire valide.`);
+    notify(user.id, 'Mission démarrée', `« ${m.title} » — +${(m.points || 0).toLocaleString('fr-FR')} pts si le partenaire valide.`);
     return sj(201, { ok: true, conversion_id: id, external_id: ext, url: m.external_url ? applyMacros(m.external_url, user.id, ext) : null, message: m.validation_mode === 'manuel' ? 'Mission démarrée. Faites l\u2019action chez le partenaire, puis cliquez « J\u2019ai terminé » : un administrateur validera votre récompense.' : 'Mission démarrée chez le partenaire. Votre récompense sera créditée automatiquement dès réception de la validation du partenaire.' });
   }
   if (P.startsWith('/api/conversions/') && P.endsWith('/complete') && M === 'POST') {
@@ -970,10 +960,8 @@ async function api(req, res, url) {
       const id = +P.split('/')[4]; const c = db.prepare('SELECT * FROM conversions WHERE id=?').get(id);
       if (!c) return sj(404, { error: 'Introuvable.' });
       if (body.action === 'reverse' && c.status === 'validated') {
-        c.reward_cents && ledger(c.user_id, 'reversal', -c.reward_cents, 'Annulation de conversion (admin)', 'conv:' + id);
         db.prepare("UPDATE conversions SET status='reversed', note='Annulée par admin' WHERE id=?").run(id);
-        setSetting('treasury_cents', +getSetting('treasury_cents', 0) + c.reward_cents);
-        notify(c.user_id, 'Récompense annulée', 'Une conversion a été annulée par le partenaire/admin.');
+        notify(c.user_id, 'Mission annulée', 'Une mission validée a été annulée par l’administration : ses points sont retirés du classement.');
         audit(user.id, 'conversion_reverse', 'conv ' + id); return sj(200, { ok: true });
       }
       if (body.action === 'validate' && c.status === 'pending') {
@@ -1124,7 +1112,6 @@ async function postback(req, res, slug) {
     const cid = db.prepare('INSERT INTO conversions(user_id,mission_id,provider_id,external_id,status,reward_cents,points,created_at) VALUES(?,?,?,?,?,?,?,?)')
       .run(usr.id, mission.id, prov.id, extId, 'pending', rewardFromBody, rewardFromBody, now()).lastInsertRowid;
     conv = db.prepare('SELECT * FROM conversions WHERE id=?').get(cid);
-    db.prepare('UPDATE users SET pending_cents=pending_cents+? WHERE id=?').run(rewardFromBody, usr.id);
   }
   if (conv.status !== 'pending') return sj(200, { ok: true, duplicate: true });
   if (['validated', 'completed', 'complete', 'approved', 'success', '1', 'true'].includes(rawStatus)) {
@@ -1134,7 +1121,6 @@ async function postback(req, res, slug) {
   }
   if (['rejected', 'denied', 'refused', '0', 'false', 'cancelled', 'canceled'].includes(rawStatus)) {
     db.prepare("UPDATE conversions SET status='rejected', note='Refusée par le partenaire' WHERE id=?").run(conv.id);
-    db.prepare('UPDATE users SET pending_cents=MAX(pending_cents-?,0) WHERE id=?').run(conv.reward_cents, conv.user_id);
     return sj(200, { ok: true });
   }
   return sj(400, { error: 'Statut inconnu.' });
