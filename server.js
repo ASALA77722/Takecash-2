@@ -8,6 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const net = require('node:net');
+const dns = require('node:dns');
 const tls = require('node:tls');
 
 const PORT = process.env.PORT || 3000;
@@ -30,7 +31,9 @@ CREATE TABLE IF NOT EXISTS users(
  provider TEXT DEFAULT '', provider_id TEXT DEFAULT '',
  balance_cents INTEGER NOT NULL DEFAULT 0, pending_cents INTEGER NOT NULL DEFAULT 0,
  total_earned_cents INTEGER NOT NULL DEFAULT 0, bonus_total_cents INTEGER NOT NULL DEFAULT 0,
- created_at INTEGER NOT NULL, last_login_at INTEGER DEFAULT 0);
+ created_at INTEGER NOT NULL, last_login_at INTEGER DEFAULT 0,
+ login_fail_count INTEGER NOT NULL DEFAULT 0, login_fail_first INTEGER NOT NULL DEFAULT 0, login_locked_until INTEGER NOT NULL DEFAULT 0,
+ totp_secret TEXT DEFAULT '', totp_enabled INTEGER NOT NULL DEFAULT 0, backup_codes TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS providers(
  id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
@@ -77,7 +80,7 @@ CREATE TABLE IF NOT EXISTS support_messages(
  status TEXT NOT NULL DEFAULT 'open', created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS audit_logs(
  id INTEGER PRIMARY KEY AUTOINCREMENT, admin_id INTEGER, action TEXT NOT NULL, detail TEXT DEFAULT '',
- created_at INTEGER NOT NULL);`);
+ created_at INTEGER NOT NULL, entry_hash TEXT DEFAULT '');`);
 
 // Migration douce (bases existantes) : ajout de validation_mode si absent.
 {
@@ -98,7 +101,15 @@ CREATE TABLE IF NOT EXISTS audit_logs(
   if (!userCols.includes('provider_id')) db.exec("ALTER TABLE users ADD COLUMN provider_id TEXT DEFAULT ''");
   if (!userCols.includes('verify_sent_at')) db.exec("ALTER TABLE users ADD COLUMN verify_sent_at INTEGER DEFAULT 0");
   if (!userCols.includes('verify_expires')) db.exec("ALTER TABLE users ADD COLUMN verify_expires INTEGER DEFAULT 0");
+  if (!userCols.includes('login_fail_count')) db.exec("ALTER TABLE users ADD COLUMN login_fail_count INTEGER NOT NULL DEFAULT 0");
+  if (!userCols.includes('login_fail_first')) db.exec("ALTER TABLE users ADD COLUMN login_fail_first INTEGER NOT NULL DEFAULT 0");
+  if (!userCols.includes('login_locked_until')) db.exec("ALTER TABLE users ADD COLUMN login_locked_until INTEGER NOT NULL DEFAULT 0");
+  if (!userCols.includes('totp_secret')) db.exec("ALTER TABLE users ADD COLUMN totp_secret TEXT DEFAULT ''");
+  if (!userCols.includes('totp_enabled')) db.exec("ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0");
+  if (!userCols.includes('backup_codes')) db.exec("ALTER TABLE users ADD COLUMN backup_codes TEXT DEFAULT ''");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_provider ON users(provider, provider_id) WHERE provider<>''");
+  const auditCols = db.prepare("PRAGMA table_info(audit_logs)").all().map(c => c.name);
+  if (!auditCols.includes('entry_hash')) db.exec("ALTER TABLE audit_logs ADD COLUMN entry_hash TEXT DEFAULT ''");
 }
 
 /* ---------------- Helpers ---------------- */
@@ -131,13 +142,85 @@ const checkPw = (pw, stored) => {
 };
 /* Comparaison temps constant via empreintes SHA-256 (aucune fuite de longueur). */
 const safeEq = (a, b) => crypto.timingSafeEqual(crypto.createHash('sha256').update(String(a)).digest(), crypto.createHash('sha256').update(String(b)).digest());
+/* Politique de mots de passe (référentiel NIST 800-63B) : longueur d'abord (>=12),
+   filtrage des mots de passe courants/compromis (normalisation anti-leet), anti-séquences
+   et motifs répétitifs, interdiction du nom de marque et de la partie locale de l'email. */
+const normalizePw = (pw) => String(pw).toLowerCase().replace(/@/g, 'a').replace(/\$/g, 's').replace(/0/g, 'o').replace(/1/g, 'i').replace(/3/g, 'e').replace(/4/g, 'a').replace(/5/g, 's').replace(/7/g, 't').replace(/!/g, 'i');
+const COMMON_PASSWORDS = new Set(['password','password1','password123','password1234','password2024','password2025','password2026','123456','1234567','12345678','123456789','1234567890','12345','123123','111111','11111111','000000','00000000','abc123','abcd1234','qwerty','qwerty123','qwertyuiop','azerty','azerty123','azertyuiop','soleil','soleil1234','bonjour','bonjour1234','amour','amour12345','doudou','chaton','princesse','princesse123','football','football123','secret','secret123','admin123','letmein','welcome','welcome123','monkey','dragon','master','sunshine','iloveyou','starwars','charlie','thomas','correcthorsebatterystaple'].map(normalizePw));
+function passwordPolicyError(pw, email = '') {
+  const strPw = String(pw || '');
+  if (strPw.length < 12) return 'Mot de passe trop court : 12 caractères minimum.';
+  const n = normalizePw(strPw);
+  if (COMMON_PASSWORDS.has(n)) return 'Mot de passe trop courant (probablement déjà compromis) : choisis-en un autre.';
+  if (n.includes('password') || n.includes('ravencash') || n.includes('takecash')) return 'Mot de passe trop courant : choisis-en un autre.';
+  if (/(123456|654321|123123|abcdef|abc123|qwerty|azerty|111111|000000)/.test(strPw.toLowerCase())) return 'Mot de passe trop prévisible (suite de caractères) : choisis-en un autre.';
+  if (/(.)\1{3,}/.test(strPw)) return 'Mot de passe trop répétitif : choisis-en un autre.';
+  const local = normalizePw(String(email || '').split('@')[0] || '');
+  if (local.length >= 4 && n.includes(local)) return 'Le mot de passe ne doit pas contenir ton adresse email.';
+  const classes = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter(rx => rx.test(strPw)).length;
+  if (classes < 2) return 'Mot de passe trop simple : mélange lettres, chiffres ou symboles.';
+  return null;
+}
+/* Double authentification TOTP (RFC 6238) : codes à 6 chiffres toutes les 30 s,
+   fenêtre de tolérance ±1 pas, comparaison en temps constant. Les administrateurs
+   ayant activé la 2FA doivent fournir un code (ou un code de secours à usage unique)
+   après le mot de passe, avant la création de la session. */
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+function b32encode(buf) {
+  let out = '', bits = 0, val = 0;
+  for (const b of buf) { val = (val << 8) | b; bits += 8; while (bits >= 5) { out += B32[(val >> (bits - 5)) & 31]; bits -= 5; } }
+  if (bits > 0) out += B32[(val << (5 - bits)) & 31];
+  return out;
+}
+function b32decode(str) {
+  const clean = String(str).toUpperCase().replace(/[^A-Z2-7]/g, '');
+  let val = 0, bits = 0; const out = [];
+  for (const ch of clean) { val = (val << 5) | B32.indexOf(ch); bits += 5; if (bits >= 8) { out.push((val >> (bits - 8)) & 255); bits -= 8; } }
+  return Buffer.from(out);
+}
+function totpCode(secret, counter) {
+  const msg = Buffer.alloc(8); msg.writeBigUInt64BE(BigInt(counter));
+  const h = crypto.createHmac('sha1', b32decode(secret)).update(msg).digest();
+  const o = h[h.length - 1] & 15;
+  const bin = (((h[o] & 127) << 24) | ((h[o + 1] & 255) << 16) | ((h[o + 2] & 255) << 8) | (h[o + 3] & 255)) >>> 0;
+  return String(bin % 1000000).padStart(6, '0');
+}
+function totpVerifyCode(secret, code) {
+  const c = String(code || '').replace(/[\s-]/g, '');
+  if (!/^\d{6}$/.test(c) || !secret) return false;
+  const cur = Math.floor(now() / 30000);
+  return [-1, 0, 1].some(dc => safeEq(totpCode(secret, cur + dc), c));
+}
+function genBackupCode() {
+  const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let c = ''; for (let i = 0; i < 12; i++) c += A[crypto.randomInt(A.length)];
+  return c.slice(0, 4) + '-' + c.slice(4, 8) + '-' + c.slice(8);
+}
+function totpCheck(u, code) {
+  const c = String(code || '').replace(/[\s-]/g, '');
+  if (/^\d{6}$/.test(c)) return totpVerifyCode(u.totp_secret, c);
+  let list = []; try { list = JSON.parse(u.backup_codes || '[]'); } catch {}
+  const target = sha(c.toUpperCase());
+  const i = list.findIndex(h => safeEq(h, target));
+  if (i < 0) return false;
+  list.splice(i, 1); // usage unique
+  db.prepare('UPDATE users SET backup_codes=? WHERE id=?').run(JSON.stringify(list), u.id);
+  return true;
+}
 const sha = (t) => crypto.createHash('sha256').update(t).digest('hex');
 const DISPOSABLE_MAIL_DOMAINS = ['mailinator.com', 'guerrillamail.com', 'guerrillamailbox.com', 'temp-mail.org', 'temp-mail.io', '10minutemail.com', 'yopmail.com', 'throwaway.email', 'trashmail.com', 'fakeinbox.com', 'mintemail.com', 'maildrop.cc'];
 const eur = (c) => (c / 100).toFixed(2).replace('.', ',') + ' €';
 const getSetting = (k, d) => { const r = db.prepare('SELECT value FROM settings WHERE key=?').get(k); return r ? r.value : d; };
 const setSetting = (k, v) => db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, String(v));
 const notify = (userId, title, body) => db.prepare('INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)').run(userId, title, body, now());
-const audit = (adminId, action, detail) => db.prepare('INSERT INTO audit_logs(admin_id,action,detail,created_at) VALUES(?,?,?,?)').run(adminId, action, detail, now());
+/* Journal chaîné : chaque entrée contient l'empreinte SHA-256 de la précédente,
+   toute falsification casse la vérification (POST /api/admin/audit/verify). */
+const audit = (adminId, action, detail) => {
+  const ts = now();
+  const prevRow = db.prepare('SELECT entry_hash FROM audit_logs ORDER BY id DESC LIMIT 1').get();
+  const hash = sha(((prevRow && prevRow.entry_hash) || 'GENESIS') + '|' + adminId + '|' + action + '|' + detail + '|' + ts);
+  db.prepare('INSERT INTO audit_logs(admin_id,action,detail,created_at,entry_hash) VALUES(?,?,?,?,?)').run(adminId, action, detail, ts, hash);
+};
 
 /* ---------------- Envoi d'email réel ----------------
    Deux modes réels, aucun secours fictif :
@@ -270,10 +353,15 @@ function isPrivateIp(host) {
 /* Synchro fournisseur : jamais d'URL privée/loopback (anti-SSRF vers l'infrastructure interne).
    Risque résiduel accepté et documenté : un nom public résolu en IP privée (DNS rebinding),
    les URL étant configurées par un administrateur de confiance. */
-function assertPublicSyncUrl(u) {
+async function assertPublicSyncUrl(u) {
   let x; try { x = new URL(u); } catch { throw new Error('URL API invalide.'); }
   if (x.protocol !== 'http:' && x.protocol !== 'https:') throw new Error('URL API invalide (http/https requis).');
   if (isPrivateIp(x.hostname)) throw new Error('URL API refusée : adresse privée/loopback interdite.');
+  if (!net.isIP(x.hostname)) {
+    let addrs = [];
+    try { addrs = await dns.promises.lookup(x.hostname, { all: true }); } catch { throw new Error('URL API refusée : résolution DNS impossible.'); }
+    if (!addrs.length || addrs.some(a => isPrivateIp(a.address))) throw new Error('URL API refusée : adresse privée/loopback interdite.');
+  }
 }
 
 function mailConfigured() { return !!(process.env.SMTP_HOST || process.env.MAIL_WEBHOOK_URL); }
@@ -384,6 +472,8 @@ function seed() {
   }
   const hasAdmin = db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin'").get().c > 0;
   if (!hasAdmin && process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
+    const seedPwErr = passwordPolicyError(process.env.ADMIN_PASSWORD, process.env.ADMIN_EMAIL);
+    if (seedPwErr) console.log('[RavenCash] Attention : ADMIN_PASSWORD faible (' + seedPwErr + ') — choisis un mot de passe plus fort.');
     db.prepare('INSERT INTO users(email,password_hash,name,dob,role,email_verified,created_at) VALUES(?,?,?,?,?,1,?)')
       .run(process.env.ADMIN_EMAIL.toLowerCase(), hashPw(process.env.ADMIN_PASSWORD), process.env.ADMIN_NAME || 'Administrateur RavenCash', process.env.ADMIN_DOB || '', 'admin', now());
     console.log('[RavenCash] Administrateur créé depuis ADMIN_EMAIL / ADMIN_PASSWORD.');
@@ -420,7 +510,7 @@ db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_refcode ON users(referral_c
    d'objets {id, title, description?, reward_cents|payout (en centimes ou €), duration?, conditions?, url?, category?}. */
 async function syncProviderOffers(prov) {
   if (!prov.api_url) throw new Error('Aucune URL API configurée pour ce fournisseur.');
-  assertPublicSyncUrl(prov.api_url);
+  await assertPublicSyncUrl(prov.api_url);
   const res = await fetch(prov.api_url, { headers: { Accept: 'application/json', ...(prov.api_key ? { Authorization: 'Bearer ' + prov.api_key } : {}) }, signal: AbortSignal.timeout(20000), redirect: 'manual' });
   if (res.status >= 300 && res.status < 400) throw new Error('Redirection refusée (protection SSRF).');
   if (!res.ok) throw new Error('API du fournisseur : HTTP ' + res.status);
@@ -453,23 +543,18 @@ function rateLimited(key, max, windowMs) {
   if (rate.size > 5000) for (const [k, v] of rate) if (!v.length || t - v[v.length - 1] > windowMs) rate.delete(k);
   return a.length > max;
 }
-/* Verrouillage PAR COMPTE : protège aussi contre la force brute distribuée (plusieurs IP),
-   que la limite par IP seule ne voit pas. Compromis assumé : pendant 15 min, même le bon
-   mot de passe est refusé — mais l'attaquant ne devine rien. */
-const loginFails = new Map();
-function loginLocked(email) {
-  const e = loginFails.get(email); if (!e) return false;
-  if (e.lockedUntil && e.lockedUntil <= now()) { loginFails.delete(email); return false; }
-  return !!e.lockedUntil;
+/* Verrouillage PAR COMPTE en base (résiste aux redémarrages du serveur) : protège aussi
+   contre la force brute distribuée que la limite par IP seule ne voit pas. */
+function loginIsLocked(u) { return !!(u && u.login_locked_until && u.login_locked_until > now()); }
+function loginRecordFailure(u) {
+  if (!u) return;
+  const t = now(); let count = u.login_fail_count || 0, first = u.login_fail_first || 0, locked = 0;
+  if (!first || t - first > 900e3) { count = 0; first = t; }
+  count++;
+  if (count >= 6) { locked = t + 900e3; count = 0; first = locked; }
+  db.prepare('UPDATE users SET login_fail_count=?, login_fail_first=?, login_locked_until=? WHERE id=?').run(count, first, locked, u.id);
 }
-function loginFailed(email) {
-  const t = now(); let e = loginFails.get(email) || { count: 0, first: t, lockedUntil: 0 };
-  if (!e.lockedUntil && t - e.first > 900e3) { e.count = 0; e.first = t; }
-  e.count++;
-  if (e.count >= 6) { e.lockedUntil = t + 900e3; e.count = 0; e.first = t + 900e3; }
-  loginFails.set(email, e);
-  if (loginFails.size > 5000) for (const [k, v] of loginFails) if (!v.lockedUntil || v.lockedUntil < t) loginFails.delete(k);
-}
+function loginResetFailures(u) { if (u && (u.login_fail_count || u.login_locked_until)) db.prepare('UPDATE users SET login_fail_count=0, login_fail_first=0, login_locked_until=0 WHERE id=?').run(u.id); }
 function readBody(req) {
   return new Promise((res, rej) => {
     let d = '', tooBig = false;
@@ -477,7 +562,7 @@ function readBody(req) {
     req.on('end', () => {
       if (tooBig) { const e = new Error('Corps de requête trop volumineux.'); e.code = 'PAYLOAD_TOO_LARGE'; return rej(e); }
       try { const v = d ? JSON.parse(d) : {}; res(v && typeof v === 'object' && !Array.isArray(v) ? v : {}); } catch {
-        try { if (d && String(req.headers['content-type'] || '').includes('application/x-www-form-urlencoded')) { const o = {}; for (const [k, v] of new URLSearchParams(d)) o[k] = v; return res(o); } } catch {}
+        try { if (d && String(req.headers['content-type'] || '').includes('application/x-www-form-urlencoded')) { const o = {}; for (const [k, v] of new URLSearchParams(d)) { if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue; o[k] = v; } return res(o); } } catch {}
         res({});
       }
     });
@@ -491,7 +576,7 @@ function securityHeaders(req) {
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
-    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src https: http:; font-src 'self' data:; base-uri 'self'; form-action 'self'; object-src 'none'",
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src https: http:; font-src 'self' data:; base-uri 'self'; form-action 'self'; object-src 'none'" + (process.env.APP_URL ? "; frame-ancestors 'self'" : ''),
   };
   if (isHttpsReq(req)) h['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
   return h;
@@ -527,7 +612,7 @@ function clearSessionCookie(res, req) { res.setHeader('Set-Cookie', sessionCooki
 const DUMMY_HASH = hashPw('ravencash-temps-constant');
 const pubUser = (u) => u && ({ id: u.id, email: u.email, name: u.name, dob: u.dob, age: Math.max(0, ageOf(u.dob)), role: u.role, status: u.status, email_verified: !!u.email_verified,
   balance_cents: u.balance_cents, pending_cents: u.pending_cents, total_earned_cents: (u.total_earned_cents || 0) + (u.bonus_total_cents || 0), bonus_total_cents: u.bonus_total_cents, flagged: u.flagged,
-  referral_code: u.referral_code || '', referred_by: u.referred_by || 0, provider: u.provider || '' });
+  referral_code: u.referral_code || '', referred_by: u.referred_by || 0, provider: u.provider || '', totp_enabled: !!u.totp_enabled });
 const applyMacros = (url, uid, ext) => (url || '').replaceAll('{user_id}', String(uid)).replaceAll('{subid}', String(uid)).replaceAll('{external_id}', String(ext || '')).replaceAll('{click_id}', String(ext || ''));
 const totalPoints = (uid) => db.prepare("SELECT COALESCE(SUM(points),0) p FROM conversions WHERE user_id=? AND status='validated'").get(uid).p;
 function palierInfo(userId) {
@@ -677,7 +762,7 @@ async function api(req, res, url) {
     if (!body.accept_terms) return sj(400, { error: 'Vous devez accepter les conditions d\u2019utilisation.' });
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return sj(400, { error: 'Adresse email invalide.' });
     if (DISPOSABLE_MAIL_DOMAINS.includes((email.split('@')[1] || '').toLowerCase())) return sj(400, { error: 'Les adresses email jetables ne sont pas acceptées : utilise une vraie adresse email.' });
-    if (password.length < 8) return sj(400, { error: 'Mot de passe : 8 caractères minimum.' });
+    { const pwErr = passwordPolicyError(password, email); if (pwErr) return sj(400, { error: pwErr }); }
     if (ageOf(dob) < 16) return sj(400, { error: 'RavenCash est réservé aux personnes de 16 ans et plus (conditions des partenaires).' });
     if (db.prepare('SELECT id FROM users WHERE email=?').get(email)) return sj(409, { error: 'Un compte existe déjà avec cet email.' });
     const sameIp = db.prepare('SELECT COUNT(*) c FROM users WHERE signup_ip=?').get(ip).c;
@@ -726,7 +811,8 @@ async function api(req, res, url) {
   }
   if (P === '/api/auth/reset' && M === 'POST') {
     const u = db.prepare('SELECT * FROM users WHERE reset_token=? AND reset_expires>?').get(sha(str(body.token, 200)), now());
-    if (!u || str(body.password).length < 8) return sj(400, { error: 'Lien invalide/expiré ou mot de passe trop court.' });
+    if (!u) return sj(400, { error: 'Lien invalide ou expiré.' });
+    { const pwErr = passwordPolicyError(str(body.password), u.email); if (pwErr) return sj(400, { error: pwErr }); }
     db.prepare("UPDATE users SET password_hash=?, reset_token='', reset_expires=0 WHERE id=?").run(hashPw(str(body.password)), u.id);
     db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id); // toutes les anciennes sessions sont révoquées
     return sj(200, { ok: true });
@@ -734,14 +820,19 @@ async function api(req, res, url) {
   if (P === '/api/auth/login' && M === 'POST') {
     if (rateLimited('login:' + ip, 10, 900e3)) return sj(429, { error: 'Trop de tentatives de connexion.' });
     const emailNorm = str(body.email, 254).trim().toLowerCase();
-    if (loginLocked(emailNorm)) { checkPw(str(body.password), DUMMY_HASH); return sj(429, { error: 'Trop de tentatives de connexion. Réessaie plus tard.' }); }
     const u = db.prepare('SELECT * FROM users WHERE email=?').get(emailNorm);
+    if (loginIsLocked(u)) { checkPw(str(body.password), DUMMY_HASH); return sj(429, { error: 'Trop de tentatives de connexion. Réessaie plus tard.' }); }
     if (!u) checkPw(str(body.password), DUMMY_HASH); // temps de réponse comparable
-    if (!u || !checkPw(str(body.password), u.password_hash)) { loginFailed(emailNorm); return sj(401, { error: 'Email ou mot de passe incorrect.' }); }
-    loginFails.delete(emailNorm);
+    if (!u || !checkPw(str(body.password), u.password_hash)) { loginRecordFailure(u); return sj(401, { error: 'Email ou mot de passe incorrect.' }); }
+    loginResetFailures(u);
     if (u.status === 'deleted') return sj(403, { error: 'Ce compte a été supprimé.' });
     if (u.status === 'banned') return sj(403, { error: 'Compte suspendu. Contactez l\u2019assistance.' });
     if (!String(u.password_hash).startsWith('v2$')) db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashPw(str(body.password)), u.id); // migration scrypt v2
+    if (u.role === 'admin' && u.totp_enabled && u.totp_secret) {
+      const code = str(body.totp_code, 40).trim();
+      if (!code) return sj(200, { mfa_required: true });
+      if (!totpCheck(u, code)) { loginRecordFailure(u); return sj(401, { error: 'Code de vérification invalide.' }); }
+    }
     const tok = makeSession(res, u.id, req, body.remember === false ? 1 : 30); // « Se souvenir de moi » : 30 jours, sinon 1 jour
     db.prepare('UPDATE users SET last_login_at=? WHERE id=?').run(now(), u.id);
     return sj(200, { ok: true, user: pubUser(u), token: tok });
@@ -825,11 +916,36 @@ async function api(req, res, url) {
   }
   if (P === '/api/change-password' && M === 'POST') {
     if (!checkPw(str(body.current), user.password_hash)) return sj(401, { error: 'Mot de passe actuel incorrect.' });
-    if (str(body.password).length < 8) return sj(400, { error: 'Nouveau mot de passe : 8 caractères minimum.' });
+    { const pwErr = passwordPolicyError(str(body.password), user.email); if (pwErr) return sj(400, { error: pwErr }); }
     db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashPw(str(body.password)), user.id);
     db.prepare('DELETE FROM sessions WHERE user_id=?').run(user.id); // révoque toutes les sessions, reconnexion requise
     clearSessionCookie(res, req);
     return sj(200, { ok: true, message: 'Mot de passe mis à jour. Reconnectez-vous.' });
+  }
+  if (P === '/api/profile/totp/setup' && M === 'POST') {
+    const u = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+    if (u.totp_enabled) return sj(400, { error: 'Désactive d’abord la double authentification pour la reconfigurer.' });
+    const secret = b32encode(crypto.randomBytes(20));
+    db.prepare('UPDATE users SET totp_secret=? WHERE id=?').run(secret, user.id);
+    return sj(200, { secret, otpauth: 'otpauth://totp/' + encodeURIComponent('RavenCash:' + user.email) + '?secret=' + secret + '&issuer=RavenCash&digits=6&period=30' });
+  }
+  if (P === '/api/profile/totp/enable' && M === 'POST') {
+    const u = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+    if (!u.totp_secret) return sj(400, { error: 'Configure d’abord l’authentification à deux facteurs.' });
+    if (!totpVerifyCode(u.totp_secret, str(body.code, 12))) return sj(400, { error: 'Code incorrect : vérifie l’heure de ton téléphone et réessaie.' });
+    const codes = [], hashes = [];
+    for (let i = 0; i < 10; i++) { const c = genBackupCode(); codes.push(c); hashes.push(sha(c.replace(/[\s-]/g, '').toUpperCase())); }
+    db.prepare('UPDATE users SET totp_enabled=1, backup_codes=? WHERE id=?').run(JSON.stringify(hashes), user.id);
+    audit(user.id, 'totp_enable', '2FA activée pour le compte ' + user.id);
+    return sj(200, { ok: true, backup_codes: codes });
+  }
+  if (P === '/api/profile/totp/disable' && M === 'POST') {
+    const u = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+    if (!checkPw(str(body.password), u.password_hash)) return sj(401, { error: 'Mot de passe incorrect.' });
+    if (u.totp_enabled && !totpCheck(u, str(body.code, 40))) return sj(400, { error: 'Code de vérification invalide.' });
+    db.prepare("UPDATE users SET totp_secret='', totp_enabled=0, backup_codes='' WHERE id=?").run(user.id);
+    audit(user.id, 'totp_disable', '2FA désactivée pour le compte ' + user.id);
+    return sj(200, { ok: true });
   }
   if (P === '/api/profile' && M === 'POST') {
     const nm = str(body.name, 60).trim();
@@ -939,6 +1055,8 @@ async function api(req, res, url) {
   /* ---- Administration ---- */
   if (P.startsWith('/api/admin/')) {
     if (user.role !== 'admin') return sj(403, { error: 'Accès réservé aux administrateurs.' });
+    { const allow = (process.env.ADMIN_IP_ALLOWLIST || '').split(',').map(x => x.trim()).filter(Boolean);
+      if (allow.length && !allow.includes(ip)) return sj(403, { error: 'Accès administrateur refusé depuis cette adresse IP.' }); }
     if (P === '/api/admin/overview' && M === 'GET') {
       const q = (s) => db.prepare(s).get().v;
       const treasury = +getSetting('treasury_cents', 0), revenue = +getSetting('revenue_total_cents', 0);
@@ -954,7 +1072,7 @@ async function api(req, res, url) {
         flagged_users: q('SELECT COUNT(*) v FROM users WHERE flagged=1'),
         anomalies: db.prepare('SELECT id,email,name,signup_ip,device_id,flagged,created_at FROM users WHERE flagged=1 ORDER BY id DESC LIMIT 20').all() });
     }
-    if (P === '/api/admin/users' && M === 'GET') return sj(200, { items: db.prepare('SELECT id,email,name,dob,role,status,email_verified,flagged,balance_cents,pending_cents,total_earned_cents,created_at,signup_ip,referral_code,referred_by FROM users ORDER BY id DESC LIMIT 200').all() });
+    if (P === '/api/admin/users' && M === 'GET') return sj(200, { items: db.prepare('SELECT id,email,name,dob,role,status,email_verified,flagged,balance_cents,pending_cents,total_earned_cents,created_at,signup_ip,referral_code,referred_by,totp_enabled FROM users ORDER BY id DESC LIMIT 200').all() });
     if (P.startsWith('/api/admin/users/') && M === 'POST') {
       const id = +P.split('/')[4];
       const target = db.prepare('SELECT * FROM users WHERE id=?').get(id);
@@ -966,11 +1084,12 @@ async function api(req, res, url) {
       const adminCount = db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin' AND status='active'").get().c;
       if (losesAdmin && (target.id === user.id || adminCount <= 1))
         return sj(400, { error: 'Protection anti-verrouillage : promouvez d’abord un autre administrateur avant de retirer le dernier admin (ou de vous suspendre vous-même).' });
-      if (body.reset_password !== undefined && str(body.reset_password).length < 8) return sj(400, { error: 'Mot de passe : 8 caractères minimum.' });
+      if (body.reset_password !== undefined) { const pwErr = passwordPolicyError(str(body.reset_password), target.email); if (pwErr) return sj(400, { error: pwErr }); }
       if (body.status) db.prepare('UPDATE users SET status=? WHERE id=?').run(body.status, id);
       if (body.role) db.prepare('UPDATE users SET role=? WHERE id=?').run(body.role, id);
       if (body.flagged !== undefined) db.prepare('UPDATE users SET flagged=? WHERE id=?').run(body.flagged ? 1 : 0, id);
       if (body.verify_email) { db.prepare("UPDATE users SET email_verified=1, verify_token='', verify_expires=0 WHERE id=?").run(id); notify(id, 'Email vérifié', 'Votre compte a été vérifié manuellement par un administrateur.'); releaseHeldConversions(id); }
+      if (body.reset_2fa) { db.prepare("UPDATE users SET totp_secret='', totp_enabled=0, backup_codes='' WHERE id=?").run(id); notify(id, 'Double authentification réinitialisée', 'Un administrateur a réinitialisé votre double authentification.'); }
       if (body.reset_password) {
         db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashPw(str(body.reset_password)), id);
         db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
@@ -1190,6 +1309,16 @@ async function api(req, res, url) {
     }
     if (P === '/api/admin/support' && M === 'GET') return sj(200, { items: db.prepare('SELECT s.*, u.email FROM support_messages s JOIN users u ON u.id=s.user_id ORDER BY s.id DESC LIMIT 100').all() });
     if (P === '/api/admin/audit' && M === 'GET') return sj(200, { items: db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 100').all() });
+    if (P === '/api/admin/audit/verify' && M === 'POST') {
+      let prev = 'GENESIS', checked = 0;
+      for (const r of db.prepare('SELECT * FROM audit_logs ORDER BY id ASC').all()) {
+        if (!r.entry_hash) continue; // lignes antérieures à la chaîne
+        if (sha(prev + '|' + r.admin_id + '|' + r.action + '|' + r.detail + '|' + r.created_at) !== r.entry_hash)
+          return sj(200, { ok: false, broken_at: r.id, checked });
+        prev = r.entry_hash; checked++;
+      }
+      return sj(200, { ok: true, checked });
+    }
     return sj(404, { error: 'Route admin introuvable.' });
   }
   return sj(404, { error: 'Introuvable.' });
@@ -1221,7 +1350,10 @@ async function postback(req, res, slug) {
     const got = String(body.signature || '');
     authOk = safeEq(got, expect);
   }
-  if (!authOk) return sj(401, { error: 'Authentification du postback refusée.' });
+  if (!authOk) {
+    if (rateLimited('pb-fail:' + prov.id + ':' + ip, 20, 900e3)) return sj(429, { error: 'Trop de tentatives d’authentification.' });
+    return sj(401, { error: 'Authentification du postback refusée.' });
+  }
   const rewardFromBody = Math.max(0, Math.round(body.reward_cents ?? body.amount_cents ?? body.payout_cents ?? ((body.reward_eur ?? body.payout ?? body.reward ?? 0) * 100)));
   let conv = extId ? db.prepare('SELECT * FROM conversions WHERE provider_id=? AND external_id=?').get(prov.id, extId) : null;
   if (!conv) {
@@ -1271,13 +1403,24 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/health') return sendJson(res, 200, { ok: true, app: 'RavenCash' }, req);
     if (url.pathname.startsWith('/api/postback/')) return postback(req, res, decodeURIComponent(url.pathname.split('/')[3] || ''));
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+    if (url.pathname === '/.well-known/security.txt' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const contact = getSetting('legal_email', '').trim();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(contact)) return sendJson(res, 404, { error: 'Introuvable.' }, req);
+      const secBody = ['Contact: mailto:' + contact, 'Expires: ' + new Date(now() + 365 * 86400e3).toISOString(), 'Preferred-Languages: fr', 'Canonical: ' + APP_BASE + '/.well-known/security.txt', 'Policy: ' + APP_BASE + '/#/confidentialite', ''].join('\n');
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', ...securityHeaders(req) });
+      return res.end(req.method === 'HEAD' ? undefined : secBody);
+    }
     if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { error: 'Méthode non autorisée.' }, req);
     let rel = 'index.html';
     if (url.pathname !== '/') {
       try { rel = decodeURIComponent(url.pathname.replace(/^\//, '')); } catch { return sendJson(res, 400, { error: 'Requête invalide.' }, req); }
     }
     const file = path.resolve(PUBLIC_DIR, rel);
-    if ((file === PUBLIC_DIR || file.startsWith(PUBLIC_DIR + path.sep)) && fs.existsSync(file) && fs.statSync(file).isFile()) {
+    let realFile = null;
+    try { if (fs.existsSync(file) && fs.statSync(file).isFile()) realFile = fs.realpathSync(file); } catch {}
+    let realPublic = PUBLIC_DIR;
+    try { realPublic = fs.realpathSync(PUBLIC_DIR); } catch {}
+    if (realFile && realFile.startsWith(realPublic + path.sep) && !path.basename(realFile).startsWith('.')) {
       res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store', ...securityHeaders(req) });
       return res.end(req.method === 'HEAD' ? undefined : fs.readFileSync(file));
     }

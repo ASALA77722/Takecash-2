@@ -65,7 +65,7 @@ test('parcours complet de publication', async () => {
   const { proc, base } = await startServer(3196, { MAIL_WEBHOOK_URL: 'http://127.0.0.1:3198/mail' });
   try {
     // 1) Premier compte = administrateur, session par jeton sans cookie
-    let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Admin Test', email: 'admin@test.fr', password: 'password123', dob: '1990-01-01', accept_terms: true } });
+    let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Admin Test', email: 'admin@test.fr', password: 'RecetteForte42!', dob: '1990-01-01', accept_terms: true } });
     assert.equal(r.status, 201, JSON.stringify(r.body));
     assert.equal(r.body.user.role, 'admin');
     const adminTok = r.body.token; assert.ok(adminTok);
@@ -77,12 +77,12 @@ test('parcours complet de publication', async () => {
     assert.ok(!JSON.stringify(r.body.settings).includes('palier_reward_cents'));
 
     // Inscription refusée : date invalide / futur (contournement API)
-    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'X', email: 'bad-date@test.fr', password: 'password123', dob: 'garbage', accept_terms: true } });
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'X', email: 'bad-date@test.fr', password: 'RecetteForte42!', dob: 'garbage', accept_terms: true } });
     assert.equal(r.status, 400);
-    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'X', email: 'future@test.fr', password: 'password123', dob: '2099-01-01', accept_terms: true } });
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'X', email: 'future@test.fr', password: 'RecetteForte42!', dob: '2099-01-01', accept_terms: true } });
     assert.equal(r.status, 400);
     // Utilisatrice Alice
-    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Alice', email: 'alice@test.fr', password: 'password123', dob: '1995-05-05', accept_terms: true } });
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Alice', email: 'alice@test.fr', password: 'RecetteForte42!', dob: '1995-05-05', accept_terms: true } });
     assert.equal(r.status, 201);
     let aliceTok = r.body.token; const aliceId = r.body.user.id;
     r = await req(base, '/api/admin/overview', { token: aliceTok });
@@ -102,6 +102,17 @@ test('parcours complet de publication', async () => {
     r = await req(base, `/api/admin/providers/${r.body.id}/sync`, { method: 'POST', token: adminTok, body: {} });
     assert.equal(r.status, 400, JSON.stringify(r.body));
     assert.match(r.body.error, /privée|loopback/, 'SSRF refusée explicitement');
+    // Anti-SSRF par nom : 'localhost' (résolu en loopback) et hôte irresolvable refusés aussi
+    r = await req(base, '/api/admin/providers', { method: 'POST', token: adminTok, body: { slug: 'ssrf-dns', name: 'Fournisseur DNS', requires_cash_rewards: true, enabled: true, integration_type: 'api', api_url: 'http://localhost:9/offres' } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    r = await req(base, `/api/admin/providers/${r.body.id}/sync`, { method: 'POST', token: adminTok, body: {} });
+    assert.equal(r.status, 400, JSON.stringify(r.body));
+    assert.match(r.body.error, /privée|loopback/, 'nom résolu en adresse privée refusé');
+    r = await req(base, '/api/admin/providers', { method: 'POST', token: adminTok, body: { slug: 'ssrf-nx', name: 'Fournisseur NX', requires_cash_rewards: true, enabled: true, integration_type: 'api', api_url: 'http://hote-inconnu-inexistant.invalid/offres' } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    r = await req(base, `/api/admin/providers/${r.body.id}/sync`, { method: 'POST', token: adminTok, body: {} });
+    assert.equal(r.status, 400, JSON.stringify(r.body));
+    assert.match(r.body.error, /refusée/, 'hôte irresolvable refusé');
 
     // Catégorie en doublon = 409 ; mission à 0 € = 400 ; mission valide
     r = await req(base, '/api/admin/categories', { method: 'POST', token: adminTok, body: { slug: 'videos', name: 'Doublon' } });
@@ -210,7 +221,7 @@ test('parcours complet de publication', async () => {
     assert.equal(r.body.user.balance_cents, 400, 'postback = points seulement, solde inchangé');
 
     // 10) Emails réels via relais : vérification puis réinitialisation qui révoque les sessions
-    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Bob', email: 'bob@test.fr', password: 'password123', dob: '1988-03-03', accept_terms: true } });
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Bob', email: 'bob@test.fr', password: 'RecetteForte42!', dob: '1988-03-03', accept_terms: true } });
     assert.equal(r.status, 201);
     const bobTok = r.body.token;
     const vmail = await waitMail('/#/verify/', 'bob@test.fr');
@@ -286,9 +297,9 @@ test('headers de sécurité et fichiers statiques', async () => {
     assert.equal(r.status, 200);
     assert.equal(await r.text(), '');
     // Jeton aussi accepté via l'en-tête de secours X-Session-Token (navigateurs mobiles intégrés)
-    const noCsrf = await fetch(base + '/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Sans En-tête', email: 'sans-tete@test.fr', password: 'password123', dob: '1995-01-01', accept_terms: true }) });
+    const noCsrf = await fetch(base + '/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Sans En-tête', email: 'sans-tete@test.fr', password: 'RecetteForte42!', dob: '1995-01-01', accept_terms: true }) });
     assert.equal(noCsrf.status, 403, 'POST sans en-tête CSRF refusé, y compris l’inscription');
-    const regRes = await fetch(base + '/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Takecash': '1' }, body: JSON.stringify({ name: 'Mobile Test', email: 'mobile@test.fr', password: 'password123', dob: '1995-01-01', accept_terms: true }) });
+    const regRes = await fetch(base + '/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Takecash': '1' }, body: JSON.stringify({ name: 'Mobile Test', email: 'mobile@test.fr', password: 'RecetteForte42!', dob: '1995-01-01', accept_terms: true }) });
     assert.equal(regRes.status, 201);
     const reg = await regRes.json();
     const meRes = await fetch(base + '/api/me', { headers: { 'X-Session-Token': reg.token } });
@@ -308,7 +319,7 @@ test('headers de sécurité et fichiers statiques', async () => {
       const bad = await req(base, '/api/auth/login', { method: 'POST', body: { email: 'mobile@test.fr', password: 'mauvais-mot-de-passe' } });
       assert.equal(bad.status, 401);
     }
-    const lockedR = await req(base, '/api/auth/login', { method: 'POST', body: { email: 'mobile@test.fr', password: 'password123' } });
+    const lockedR = await req(base, '/api/auth/login', { method: 'POST', body: { email: 'mobile@test.fr', password: 'RecetteForte42!' } });
     assert.equal(lockedR.status, 429, 'compte verrouillé après 6 échecs');
     r = await fetch(base + '/api/inconnu');
     assert.equal(r.status, 401); // non connecté et route inconnue : refus explicite
@@ -318,17 +329,17 @@ test('headers de sécurité et fichiers statiques', async () => {
 test('classement collectif mensuel : objectif, séquestre, déblocage, distribution', async () => {
   const { proc, base } = await startServer(3200);
   try {
-    let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Admin Coll', email: 'admin-coll@test.fr', password: 'password123', dob: '1990-01-01', accept_terms: true } });
+    let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Admin Coll', email: 'admin-coll@test.fr', password: 'RecetteForte42!', dob: '1990-01-01', accept_terms: true } });
     assert.equal(r.status, 201);
     const adminTok = r.body.token;
     // Âge minimum 16 ans : moins de 16 refusé, 17 accepté
     const yr = new Date().getFullYear();
-    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Trop Jeune', email: 'trop-jeune@test.fr', password: 'password123', dob: `${yr - 15}-06-15`, accept_terms: true } });
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Trop Jeune', email: 'trop-jeune@test.fr', password: 'RecetteForte42!', dob: `${yr - 15}-06-15`, accept_terms: true } });
     assert.equal(r.status, 400, 'moins de 16 ans refusé');
-    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Dix-Sept', email: 'dix-sept@test.fr', password: 'password123', dob: `${yr - 17}-06-15`, accept_terms: true } });
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Dix-Sept', email: 'dix-sept@test.fr', password: 'RecetteForte42!', dob: `${yr - 17}-06-15`, accept_terms: true } });
     assert.equal(r.status, 201, '17 ans accepté (seuil 16+) : ' + JSON.stringify(r.body));
 
-    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Alice Coll', email: 'alice-coll@test.fr', password: 'password123', dob: '1995-01-01', accept_terms: true } });
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Alice Coll', email: 'alice-coll@test.fr', password: 'RecetteForte42!', dob: '1995-01-01', accept_terms: true } });
     assert.equal(r.status, 201);
     const aliceTok = r.body.token;
 
@@ -406,26 +417,26 @@ test('classement collectif mensuel : objectif, séquestre, déblocage, distribut
 test('parrainage : bonus à la première mission validée, sans doublon', async () => {
   const { proc, base } = await startServer(3201);
   try {
-    let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Admin Ref', email: 'admin-ref@test.fr', password: 'password123', dob: '1990-01-01', accept_terms: true } });
+    let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Admin Ref', email: 'admin-ref@test.fr', password: 'RecetteForte42!', dob: '1990-01-01', accept_terms: true } });
     assert.equal(r.status, 201);
     const adminTok = r.body.token;
     await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { treasury_cents: 100000, require_verified: '0' } });
 
     // Parrain
-    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Parrain', email: 'parrain@test.fr', password: 'password123', dob: '1992-01-01', accept_terms: true, device_id: 'dev-parrain' } });
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Parrain', email: 'parrain@test.fr', password: 'RecetteForte42!', dob: '1992-01-01', accept_terms: true, device_id: 'dev-parrain' } });
     assert.equal(r.status, 201);
     const parrainTok = r.body.token, parrainId = r.body.user.id, code = r.body.user.referral_code;
     assert.match(code, /^[A-Z0-9]{8}$/);
 
     // Filleul inscrit via le code du parrain (en minuscules : normalisé)
-    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Filleule', email: 'filleule@test.fr', password: 'password123', dob: '1996-01-01', accept_terms: true, device_id: 'dev-filleule', referral_code: code.toLowerCase() } });
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Filleule', email: 'filleule@test.fr', password: 'RecetteForte42!', dob: '1996-01-01', accept_terms: true, device_id: 'dev-filleule', referral_code: code.toLowerCase() } });
     assert.equal(r.status, 201);
     assert.equal(r.body.user.referred_by, parrainId);
     assert.match(r.body.user.referral_code, /^[A-Z0-9]{8}$/);
     const filleuleTok = r.body.token;
 
     // Code invalide : inscription normale mais aucun parrain
-    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Sans Parrain', email: 'sansparrain@test.fr', password: 'password123', dob: '1999-01-01', accept_terms: true, referral_code: 'ZZZZZZZZ' } });
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Sans Parrain', email: 'sansparrain@test.fr', password: 'RecetteForte42!', dob: '1999-01-01', accept_terms: true, referral_code: 'ZZZZZZZZ' } });
     assert.equal(r.status, 201);
     assert.equal(r.body.user.referred_by, 0);
 
@@ -495,13 +506,13 @@ test('connexion sociale (OAuth) : redirection prestataires et callback', async (
     assert.equal(r.status, 302);
     assert.ok((r.headers.get('location') || '').includes('oauth_error=state'), r.headers.get('location'));
     // Se souvenir de moi : session 30 jours par défaut, 1 jour décoché
-    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Remb', email: 'remb@test.fr', password: 'password123', dob: '1995-01-01', accept_terms: true } });
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Remb', email: 'remb@test.fr', password: 'RecetteForte42!', dob: '1995-01-01', accept_terms: true } });
     assert.equal(r.status, 201, JSON.stringify(r.body));
     assert.ok((r.headers.get('set-cookie') || '').includes('Max-Age=2592000'), 'inscription : session 30 jours');
-    let q = await req(base, '/api/auth/login', { method: 'POST', body: { email: 'remb@test.fr', password: 'password123', remember: false } });
+    let q = await req(base, '/api/auth/login', { method: 'POST', body: { email: 'remb@test.fr', password: 'RecetteForte42!', remember: false } });
     assert.equal(q.status, 200);
     assert.ok((q.headers.get('set-cookie') || '').includes('Max-Age=86400'), 'connexion sans souvenir : 1 jour');
-    q = await req(base, '/api/auth/login', { method: 'POST', body: { email: 'remb@test.fr', password: 'password123', remember: true } });
+    q = await req(base, '/api/auth/login', { method: 'POST', body: { email: 'remb@test.fr', password: 'RecetteForte42!', remember: true } });
     assert.equal(q.status, 200);
     assert.ok((q.headers.get('set-cookie') || '').includes('Max-Age=2592000'), 'connexion avec souvenir : 30 jours');
   } finally { proc.kill(); }
@@ -510,7 +521,7 @@ test('connexion sociale (OAuth) : redirection prestataires et callback', async (
 test('mission validée (postback) : revenu propriétaire, paiement + points utilisatrice, classements et objectif collectif', async () => {
   const { proc, base } = await startServer(3193);
   try {
-    let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Admin Pts', email: 'admin-pts@test.fr', password: 'password123', dob: '1990-01-01', accept_terms: true } });
+    let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Admin Pts', email: 'admin-pts@test.fr', password: 'RecetteForte42!', dob: '1990-01-01', accept_terms: true } });
     assert.equal(r.status, 201, JSON.stringify(r.body));
     const adminTok = r.body.token;
     // Fournisseur automatique : il paie 100 c par mission, la mission récompense 80 c (= 80 pts)
@@ -528,9 +539,9 @@ test('mission validée (postback) : revenu propriétaire, paiement + points util
     const st0 = await req(base, '/api/admin/settings', { method: 'GET', token: adminTok });
     assert.equal(st0.body.treasury_cents, 0);
     // Le bot vérifie les emails dès l'inscription : adresses jetables refusées
-    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Jetable', email: 'jetable@mailinator.com', password: 'password123', dob: '1995-05-05', accept_terms: true } });
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Jetable', email: 'jetable@mailinator.com', password: 'RecetteForte42!', dob: '1995-05-05', accept_terms: true } });
     assert.equal(r.status, 400, 'email jetable refusé');
-    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Joueuse Pts', email: 'joueuse@test.fr', password: 'password123', dob: '1995-05-05', accept_terms: true } });
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Joueuse Pts', email: 'joueuse@test.fr', password: 'RecetteForte42!', dob: '1995-05-05', accept_terms: true } });
     assert.equal(r.status, 201, JSON.stringify(r.body));
     const userTok = r.body.token, userId = r.body.user.id;
     r = await req(base, '/api/missions/start', { method: 'POST', token: userTok, body: { mission_id: missionId } });
@@ -585,7 +596,7 @@ test('mission validée (postback) : revenu propriétaire, paiement + points util
     assert.equal(st.body.raw.treasury_cents, '50');
     assert.equal(st.body.raw.collective_budget_cents, '580000', 'le budget reste visible par l’admin uniquement');
     // Mission postback d'une utilisatrice non vérifiée : bloquée, puis débloquée à la vérification
-    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Bloquee', email: 'bloquee@test.fr', password: 'password123', dob: '1996-01-01', accept_terms: true } });
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Bloquee', email: 'bloquee@test.fr', password: 'RecetteForte42!', dob: '1996-01-01', accept_terms: true } });
     assert.equal(r.status, 201, JSON.stringify(r.body));
     const blockedTok = r.body.token, blockedId = r.body.user.id;
     pb = await fetch(base + '/api/postback/partenaire-pts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ external_id: 'tx-bloquee', user_id: blockedId, status: 'validated', reward_cents: 50, token: 'secret-pts-test' }) });
@@ -596,5 +607,107 @@ test('mission validée (postback) : revenu propriétaire, paiement + points util
     assert.equal(r.status, 200, JSON.stringify(r.body));
     bm = await req(base, '/api/me', { token: blockedTok });
     assert.equal(bm.body.user.points, 50, 'points débloqués après vérification');
+  } finally { proc.kill(); }
+});
+
+test('R2 : politique de mots de passe stricte (longueur, listes noires, motifs)', async () => {
+  const { proc, base } = await startServer(3202);
+  try {
+    const faibles = [
+      ['court@test.fr', 'court12', 'trop court'],
+      ['seq@test.fr', 'MotDePasse123456', 'suite prévisible'],
+      ['rep@test.fr', 'aaaaaaaaaaaaB1', 'répétitif'],
+      ['courant@test.fr', 'password1234', 'mot de passe courant'],
+    ];
+    for (const [email, password] of faibles) {
+      const r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'F', email, password, dob: '1995-01-01', accept_terms: true } });
+      assert.equal(r.status, 400, email + ' : ' + JSON.stringify(r.body));
+    }
+    const ok = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Puissant', email: 'puissant@test.fr', password: 'RecetteForte42!', dob: '1995-01-01', accept_terms: true } });
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
+  } finally { proc.kill(); }
+});
+
+test('R2 : verrouillage de compte persistant en base après redémarrage', async () => {
+  const a = await startServer(3203);
+  let procB = null;
+  try {
+    let r = await req(a.base, '/api/auth/register', { method: 'POST', body: { name: 'Marque', email: 'marca@test.fr', password: 'RavenCash2026!!', dob: '1995-01-01', accept_terms: true } });
+    assert.equal(r.status, 400, 'mot de passe avec le nom de marque refusé : ' + JSON.stringify(r.body));
+    r = await req(a.base, '/api/auth/register', { method: 'POST', body: { name: 'Cible', email: 'cible@test.fr', password: 'RecetteForte42!', dob: '1995-01-01', accept_terms: true } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    for (let i = 0; i < 6; i++) {
+      r = await req(a.base, '/api/auth/login', { method: 'POST', body: { email: 'cible@test.fr', password: 'mauvais-mot-de-passe' } });
+      assert.equal(r.status, 401, 'échec ' + i + ' : ' + JSON.stringify(r.body));
+    }
+    r = await req(a.base, '/api/auth/login', { method: 'POST', body: { email: 'cible@test.fr', password: 'RecetteForte42!' } });
+    assert.equal(r.status, 429, 'verrouillé avant redémarrage : ' + JSON.stringify(r.body));
+    a.proc.kill();
+    await new Promise(res => setTimeout(res, 500));
+    const b = await startServer(3204, { DATABASE_PATH: a.dbPath });
+    procB = b.proc;
+    r = await req(b.base, '/api/auth/login', { method: 'POST', body: { email: 'cible@test.fr', password: 'RecetteForte42!' } });
+    assert.equal(r.status, 429, 'toujours verrouillé après redémarrage (base) : ' + JSON.stringify(r.body));
+  } finally { a.proc.kill(); if (procB) procB.kill(); }
+});
+
+test('R2 : 2FA TOTP admin, chaîne d’audit, security.txt, CSP production', async () => {
+  const crypto = require('node:crypto');
+  const { proc, base } = await startServer(3205);
+  try {
+    const pub = await req(base, '/api/public');
+    assert.match(pub.headers.get('content-security-policy') || '', /frame-ancestors 'self'/, 'frame-ancestors présent en production (APP_URL défini)');
+    let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Admin R2', email: 'adminr2@test.fr', password: 'RecetteForte42!', dob: '1990-01-01', accept_terms: true } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const adminTok = r.body.token;
+    r = await req(base, '/api/profile/totp/setup', { method: 'POST', token: adminTok, body: {} });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const secret = r.body.secret;
+    assert.match(secret, /^[A-Z2-7]{32}$/, 'secret base32 de 20 octets');
+    const B32A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    const b32dec = (str2) => { let val = 0, bits = 0; const out = []; for (const ch of str2) { val = (val << 5) | B32A.indexOf(ch); bits += 5; if (bits >= 8) { out.push((val >> (bits - 8)) & 255); bits -= 8; } } return Buffer.from(out); };
+    const codeAt = (counter) => {
+      const msg = Buffer.alloc(8); msg.writeBigUInt64BE(BigInt(counter));
+      const h = crypto.createHmac('sha1', b32dec(secret)).update(msg).digest();
+      const o = h[h.length - 1] & 15;
+      const bin = (((h[o] & 127) << 24) | ((h[o + 1] & 255) << 16) | ((h[o + 2] & 255) << 8) | (h[o + 3] & 255)) >>> 0;
+      return String(bin % 1000000).padStart(6, '0');
+    };
+    const nowCode = () => codeAt(Math.floor(Date.now() / 30000));
+    r = await req(base, '/api/profile/totp/enable', { method: 'POST', token: adminTok, body: { code: '000000' } });
+    assert.equal(r.status, 400, 'mauvais code refusé à l’activation : ' + JSON.stringify(r.body));
+    r = await req(base, '/api/profile/totp/enable', { method: 'POST', token: adminTok, body: { code: nowCode() } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.backup_codes.length, 10, '10 codes de secours générés');
+    const backup = r.body.backup_codes[0];
+    r = await req(base, '/api/auth/login', { method: 'POST', body: { email: 'adminr2@test.fr', password: 'RecetteForte42!' } });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.mfa_required, true, 'session refusée sans le code 2FA');
+    assert.equal(r.body.token, undefined);
+    r = await req(base, '/api/auth/login', { method: 'POST', body: { email: 'adminr2@test.fr', password: 'RecetteForte42!', totp_code: '000000' } });
+    assert.equal(r.status, 401, 'mauvais code 2FA refusé');
+    r = await req(base, '/api/auth/login', { method: 'POST', body: { email: 'adminr2@test.fr', password: 'RecetteForte42!', totp_code: backup } });
+    assert.equal(r.status, 200, 'code de secours accepté : ' + JSON.stringify(r.body));
+    assert.ok(r.body.token);
+    r = await req(base, '/api/auth/login', { method: 'POST', body: { email: 'adminr2@test.fr', password: 'RecetteForte42!', totp_code: backup } });
+    assert.equal(r.status, 401, 'code de secours à usage unique');
+    r = await req(base, '/api/auth/login', { method: 'POST', body: { email: 'adminr2@test.fr', password: 'RecetteForte42!', totp_code: nowCode() } });
+    assert.equal(r.status, 200, 'code TOTP accepté : ' + JSON.stringify(r.body));
+    const tok2 = r.body.token;
+    r = await req(base, '/api/admin/audit/verify', { method: 'POST', token: tok2, body: {} });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.ok, true, 'chaîne d’audit intègre : ' + JSON.stringify(r.body));
+    assert.ok(r.body.checked >= 1);
+    r = await req(base, '/api/admin/settings', { method: 'POST', token: tok2, body: { legal_email: 'securite@test.fr' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const sec = await fetch(base + '/.well-known/security.txt');
+    assert.equal(sec.status, 200);
+    const secText = await sec.text();
+    assert.match(secText, /Contact: mailto:securite@test\.fr/);
+    assert.match(secText, /Expires:/);
+    r = await req(base, '/api/profile/totp/disable', { method: 'POST', token: tok2, body: { password: 'RecetteForte42!', code: nowCode() } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    r = await req(base, '/api/me', { token: tok2 });
+    assert.equal(r.body.user.totp_enabled, false, '2FA désactivée');
   } finally { proc.kill(); }
 });

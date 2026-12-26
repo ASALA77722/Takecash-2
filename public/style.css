@@ -407,3 +407,4 @@ nav#mainnav a.btn:hover{color:#0c0e11}
   .splash-bar i{animation:none;width:62%}
   #splash,#splash.done .splash-inner{transition:opacity .12s ease}
 }
+.hidden{display:none!important}

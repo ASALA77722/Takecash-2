@@ -260,7 +260,7 @@ function vRegister(){
  $('#app').innerHTML = `<div class="formwrap card"><h1 style="font-size:28px">🚀 Créer un compte</h1><p class="muted">🆓 Gratuit · 🔞 16 ans et plus</p>
  <form id="f-reg"><label>Nom ou pseudo<input name="name" required maxlength="60" placeholder="Ex. Alex Martin"></label>
  <label>Email<input name="email" type="email" required autocomplete="email" placeholder="vous@exemple.fr"></label>
- <label>Mot de passe (8 caractères min.)<input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+ <label>Mot de passe (12 caractères min., unique)<input name="password" type="password" required minlength="12" autocomplete="new-password"></label>
  <label>Date de naissance<input name="dob" type="date" required></label>
  <label>Code de parrainage (optionnel)<input name="referral_code" value="${esc(refInit)}" maxlength="32" placeholder="Ex. AB12CD34 — laisse vide si personne ne t'a invité" style="text-transform:uppercase"></label>
  <label style="font-weight:400"><input type="checkbox" name="accept" required style="width:auto"> J'accepte les <a href="#/cgu" target="_blank">conditions d'utilisation</a> et la <a href="#/confidentialite" target="_blank">politique de confidentialité</a></label>
@@ -277,12 +277,13 @@ function vRegister(){
 function vLogin(){
  $('#app').innerHTML = `<div class="formwrap card"><h1 style="font-size:28px">👋 Connexion</h1>
  <form id="f-login"><label>Email<input name="email" type="email" required autocomplete="email"></label><label>Mot de passe<input name="password" type="password" required autocomplete="current-password"></label>
+ <label id="mfaRow" class="hidden">🔐 Code de vérification<input name="totp_code" inputmode="numeric" autocomplete="one-time-code" placeholder="Application ou code de secours"></label>
  <label style="font-weight:400"><input type="checkbox" name="remember" checked style="width:auto"> Se souvenir de moi (30 jours)</label>
  <button class="btn" style="width:100%">Se connecter</button></form><div id="login-result"></div>${oauthButtons()}
  <p class="small"><a href="#/reset">🔑 Mot de passe oublié ?</a></p>
  <p class="muted small center">Pas encore de compte ? <a href="#/inscription">S'inscrire</a></p></div>`;
  $('#f-login').onsubmit = async e=>{ e.preventDefault(); const f=new FormData(e.target);
-    try{ const r = await api('/api/auth/login',{method:'POST',body:{email:f.get('email'),password:f.get('password'),remember:f.get('remember')==='on'}}); ME = r.user; if(r.token) saveToken(r.token); await refreshMe(); if (!ME) ME = r.user; renderNav(); toast('Bienvenue'); location.hash = ME && ME.role==='admin' ? '#/admin' : '#/dashboard'; }
+    try{ const r = await api('/api/auth/login',{method:'POST',body:{email:f.get('email'),password:f.get('password'),remember:f.get('remember')==='on',totp_code:f.get('totp_code')||''}}); if (r.mfa_required){ $('#mfaRow').classList.remove('hidden'); const inp=document.querySelector('[name=totp_code]'); if(inp) inp.focus(); $('#login-result').innerHTML='<div class="alert">🔐 Sécurité admin : entre ton code de vérification pour terminer.</div>'; return; } ME = r.user; if(r.token) saveToken(r.token); await refreshMe(); if (!ME) ME = r.user; renderNav(); toast('Bienvenue'); location.hash = ME && ME.role==='admin' ? '#/admin' : '#/dashboard'; }
  catch(err){ $('#login-result').innerHTML = `<div class="alert err">${esc(err.message)}</div>`; } };
 }
 function vReset(initialToken){
@@ -293,7 +294,7 @@ function vReset(initialToken){
  <hr style="border-color:var(--line);margin:22px 0">
  <h3 style="font-size:18px">🔑 Tu as un code ?</h3>
  <form id="f-reset"><label>Code reçu par email<input name="token" required value="${esc(initialToken||'')}"></label>
- <label>Nouveau mot de passe<input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+ <label>Nouveau mot de passe (12 caractères min.)<input name="password" type="password" required minlength="12" autocomplete="new-password"></label>
  <button class="btn" style="width:100%">Réinitialiser le mot de passe</button></form></div>`;
  $('#f-forgot').onsubmit = async e=>{ e.preventDefault(); const f=new FormData(e.target);
  try{ const r = await api('/api/auth/forgot',{method:'POST',body:{email:f.get('email')}});
@@ -374,6 +375,34 @@ async function vWallet(isHistory){
  try{ await api('/api/withdrawals',{method:'POST',body:{amount_cents:Math.round(+fd.get('amount')*100),method:fd.get('method'),method_detail:fd.get('detail')}}); toast('Demande envoyée '); await refreshMe(); vWallet(false); }
  catch(err){ $('#w-result').innerHTML=`<div class="alert err">${esc(err.message)}</div>`; } };
 }
+function renderTotpCard(){
+ const el = $('#totp-card'); if(!el || !ME) return;
+ if (ME.totp_enabled){
+  el.innerHTML = `<h3>🔐 Double authentification</h3><p>✅ <b>Activée</b> — un code est demandé à chaque connexion administrateur.</p>
+  <form id="f-totp-off"><label>Mot de passe<input name="password" type="password" required autocomplete="current-password"></label>
+  <label>Code actuel<input name="code" inputmode="numeric" autocomplete="one-time-code" required placeholder="6 chiffres ou code de secours"></label>
+  <button class="btn danger">Désactiver la 2FA</button></form><div id="totp-result"></div>`;
+  $('#f-totp-off').onsubmit = async e=>{ e.preventDefault(); const f=new FormData(e.target);
+   try{ await api('/api/profile/totp/disable',{method:'POST',body:{password:f.get('password'),code:f.get('code')}}); await refreshMe(); toast('2FA désactivée'); renderTotpCard(); }
+   catch(err){ $('#totp-result').innerHTML = `<div class="alert err">${esc(err.message)}</div>`; } };
+ } else {
+  el.innerHTML = `<h3>🔐 Double authentification</h3><p class="muted">Protège l’administration avec un code depuis ton application (Google Authenticator, Authy…).</p>
+  <button class="btn" id="btn-totp-setup" type="button">Activer la 2FA</button><div id="totp-zone"></div>`;
+  $('#btn-totp-setup').onclick = async ()=>{
+   try{ const r = await api('/api/profile/totp/setup',{method:'POST',body:{}});
+    $('#totp-zone').innerHTML = `<p style="margin-top:12px">1️⃣ Ajoute cette clé dans ton application :</p>
+    <label>Clé secrète<input value="${esc(r.secret)}" readonly onclick="this.select()"></label>
+    <p class="muted small">Lien complet : <span style="word-break:break-all">${esc(r.otpauth)}</span></p>
+    <form id="f-totp-on"><label>2️⃣ Code affiché par l’application<input name="code" inputmode="numeric" required autocomplete="one-time-code" placeholder="123456"></label>
+    <button class="btn">Confirmer et activer</button></form><div id="totp-result"></div>`;
+    $('#f-totp-on').onsubmit = async e=>{ e.preventDefault(); const f=new FormData(e.target);
+     try{ const rr = await api('/api/profile/totp/enable',{method:'POST',body:{code:f.get('code')}}); await refreshMe();
+      el.innerHTML = `<h3>🔐 Double authentification</h3><p>✅ <b>Activée !</b> Tes codes de secours (usage unique) — copie-les maintenant, ils ne seront plus affichés :</p><pre style="white-space:pre-wrap;font-size:15px">${esc((rr.backup_codes||[]).join('\n'))}</pre><button class="btn" onclick="renderTotpCard()">Terminé</button>`;
+     }catch(err){ const z=$('#totp-result'); if(z) z.innerHTML = `<div class="alert err">${esc(err.message)}</div>`; } };
+   }catch(err){ toast(err.message); }
+  };
+ }
+}
 function vProfile(){
  if (needAuth()) return;
  $('#app').innerHTML = `<h1>👤 Mon profil</h1>${verifyBanner()}
@@ -385,7 +414,7 @@ function vProfile(){
  <button class="btn">Enregistrer</button></form>
  <form class="card" id="f-password"><h3>🔒 Mot de passe</h3>
  <label>Mot de passe actuel<input name="current" type="password" required autocomplete="current-password"></label>
- <label>Nouveau mot de passe (8 caractères min.)<input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+ <label>Nouveau mot de passe (12 caractères min.)<input name="password" type="password" required minlength="12" autocomplete="new-password"></label>
  <button class="btn">Mettre à jour</button><div id="pw-result"></div></form>
  <div class="card"><h3>🎁 Parrainage</h3><div id="ref-body"><p class="muted">Chargement…</p></div></div>
  <div class="card"><h3>⚙️ Session</h3><p class="muted">👤 ${esc(ME.role)}</p>
@@ -394,7 +423,9 @@ function vProfile(){
  <form id="f-delete" style="margin-top:18px"><h4>🗑️ Supprimer mon compte</h4>
  <p class="muted small">Données effacées pour toujours (RGPD). Ton solde restant sera perdu.</p>
  <label>Mot de passe actuel<input name="password" type="password" required autocomplete="current-password"></label>
- <button class="btn danger sm">🗑️ Supprimer</button><div id="del-result"></div></form></div></div>`;
+ <button class="btn danger sm">🗑️ Supprimer</button><div id="del-result"></div></form></div>
+ ${(ME.role==='admin') ? '<div class="card" id="totp-card"></div>' : ''}</div>`;
+ if (ME.role==='admin') renderTotpCard();
  $('#f-profile').onsubmit = async e=>{ e.preventDefault(); const f=new FormData(e.target);
  try{ await api('/api/profile',{method:'POST',body:{name:f.get('name')}}); await refreshMe(); toast('Profil mis à jour '); }catch(err){toast(err.message)} };
  $('#f-password').onsubmit = async e=>{ e.preventDefault(); const fd=new FormData(e.target);
@@ -464,7 +495,7 @@ async function vAdmin(){
  const d = await api('/api/admin/users');
  bodyHtml = `<div class="card" style="overflow-x:auto"><table><tr><th>Email</th><th>Nom</th><th>Rôle</th><th>Statut</th><th>Solde</th><th>IP</th><th>Actions</th></tr>
  ${d.items.map(u=>`<tr><td>${esc(u.email)}${u.flagged?' ':''}</td><td>${esc(u.name)}<br><span class="small muted">${u.dob} · vérifié: ${u.email_verified?'oui':'non'}${u.referred_by?` · parrain #${u.referred_by}`:''}</span></td><td>${esc(u.role)}</td><td>${esc(u.status)}</td><td>${eur(u.balance_cents)}</td><td class="small">${esc(u.signup_ip)}</td>
- <td><div class="rowflex"><button class="btn sm ghost" data-u="${u.id}" data-a="toggle">${u.status==='active'?'Suspendre':'Réactiver'}</button><button class="btn sm ghost" data-u="${u.id}" data-a="flag">${u.flagged?'Retirer le drapeau':'Signaler'}</button>${u.email_verified?'':`<button class="btn sm ghost" data-u="${u.id}" data-a="verify">Vérifier l'email (manuel)</button>`}<button class="btn sm ghost" data-u="${u.id}" data-a="resetpw">Nouveau mot de passe</button></div></td></tr>`).join('')}</table></div>`;
+ <td><div class="rowflex"><button class="btn sm ghost" data-u="${u.id}" data-a="toggle">${u.status==='active'?'Suspendre':'Réactiver'}</button><button class="btn sm ghost" data-u="${u.id}" data-a="flag">${u.flagged?'Retirer le drapeau':'Signaler'}</button>${u.email_verified?'':`<button class="btn sm ghost" data-u="${u.id}" data-a="verify">Vérifier l'email (manuel)</button>`}<button class="btn sm ghost" data-u="${u.id}" data-a="resetpw">Nouveau mot de passe</button><button class="btn sm ghost" data-u="${u.id}" data-a="reset2fa">Réinit. 2FA</button></div></td></tr>`).join('')}</table></div>`;
  } else if (tab==='wallet'){
         const [u,t] = await Promise.all([api('/api/admin/users'), api('/api/admin/wallet-transfers')]);
         bodyHtml = `<div class="grid g2"><form class="card" id="f-transfer"><h3>Envoyer de l'argent à un utilisateur</h3>
@@ -561,10 +592,12 @@ async function vAdmin(){
  <h3 style="margin-top:22px">Messages d'assistance</h3><div id="admin-support"><p class="muted">Chargement…</p></div></div></div>`;
  } else if (tab==='audit'){
  const d = await api('/api/admin/audit');
- bodyHtml = `<div class="card"><h3>Journal des actions administratives</h3>${d.items.map(a=>`<div class="notif"><div><strong>${esc(a.action)}</strong> <span class="muted">${esc(a.detail)}</span><br><span class="small muted">${dateFR(a.created_at)} · admin #${a.admin_id}</span></div></div>`).join('')||'<p class="muted">Aucune action.</p>'}</div>`;
+ bodyHtml = `<div class="card"><h3>Journal des actions administratives</h3><p><button class="btn sm ghost" id="btn-audit-verify" type="button">🔗 Vérifier l’intégrité de la chaîne</button> <span id="audit-verify-result" class="small muted"></span></p>${d.items.map(a=>`<div class="notif"><div><strong>${esc(a.action)}</strong> <span class="muted">${esc(a.detail)}</span><br><span class="small muted">${dateFR(a.created_at)} · admin #${a.admin_id}</span></div></div>`).join('')||'<p class="muted">Aucune action.</p>'}</div>`;
  }
  }catch(e){ bodyHtml = `<div class="alert err">${esc(e.message)}</div>`; }
  $('#admin-body').innerHTML = bodyHtml;
+ { const bv = $('#btn-audit-verify'); if (bv) bv.onclick = async ()=>{ try{ const r = await api('/api/admin/audit/verify',{method:'POST',body:{}}); $('#audit-verify-result').textContent = r.ok ? ('✅ Chaîne intègre (' + r.checked + ' entrées vérifiées)') : ('⚠️ Chaîne rompue à l’entrée #' + r.broken_at); }catch(e){ const z=$('#audit-verify-result'); if(z) z.textContent = e.message; } }; }
+
  bindAdminActions(draw, (t)=>{ tab=t; sessionStorage.setItem('tc_admin_tab',t); document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('active',x.dataset.tab===t)); draw(); });
  };
  $('#app').innerHTML = `<h1>🛠️ Administration</h1>
@@ -576,7 +609,9 @@ async function vAdmin(){
 }
 function bindAdminActions(redraw, gotoTab){ document.querySelectorAll('[data-goto]').forEach(b=>b.onclick=()=>{ if (gotoTab) gotoTab(b.dataset.goto); });
  document.querySelectorAll('[data-u]').forEach(b=>b.onclick=async()=>{ const id=b.dataset.u;
- if (b.dataset.a==='resetpw'){ const pw = prompt('Nouveau mot de passe pour cet utilisateur (8 caractères minimum) :'); if (!pw) return;
+ if (b.dataset.a==='reset2fa'){ if(!confirm('Réinitialiser la double authentification de cet utilisateur ? Il pourra la reconfigurer dans son profil.')) return;
+ try{ await api('/api/admin/users/'+id,{method:'POST',body:{reset_2fa:true}}); toast('2FA réinitialisée'); }catch(e){toast(e.message)} return; }
+ if (b.dataset.a==='resetpw'){ const pw = prompt('Nouveau mot de passe pour cet utilisateur (12 caractères minimum) :'); if (!pw) return;
  try{ await api('/api/admin/users/'+id,{method:'POST',body:{reset_password:pw}}); toast('Mot de passe défini Communiquez-le à l\u2019utilisateur.'); }catch(e){toast(e.message)} return; }
  const body = b.dataset.a==='toggle' ? {status: b.textContent.includes('Suspendre')?'banned':'active'} : b.dataset.a==='verify' ? {verify_email:true} : {flagged: b.textContent.includes('Signaler')};
  await api('/api/admin/users/'+id,{method:'POST',body}); toast('Utilisateur mis à jour'); redraw(); });
