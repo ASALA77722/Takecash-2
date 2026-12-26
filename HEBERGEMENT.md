@@ -23,7 +23,30 @@ Un VPS avec **1–2 Go de RAM** suffit largement au démarrage.
 
 ---
 
-## ☁️ Hébergement ailleurs retenu : Fly.io (c'est ici qu'on déploie)
+## 🆙 100 % gratuit, sans carte : Serv00 (le choix 100 % gratuit ailleurs)
+
+Serv00 est un hébergement **mutualisé gratuit** (Pologne) : inscription par email seulement, **aucune carte, aucune facturation possible**. Pas de Docker ni de root : on lance `node server.js` directement (notre app n'a aucune dépendance à compiler) derrière le proxy du panneau. Limites à connaître : ~512 Mo de RAM et 3 Go de disque (largement assez pour démarrer), IP partagée, et **connexion au compte au moins tous les 3 mois** sinon le compte peut être suspendu (mets-toi un rappel). Parfait pour lancer et tester ; quand le trafic grandira, on migrera avec la sauvegarde de la base.
+
+1. Crée un compte sur **serv00.com** (garde l'email reçu : identifiant, adresse du panneau DevilWEB, adresse SSH).
+2. Dans le panneau : **Additional services → Run your own applications → Enabled**.
+3. **Port reservation → Add port** (note le numéro, ex. 12345) : c'est le port local de l'application.
+4. En SSH (`ssh <user>@<hôte-ssh>.serv00.com`) : `devil binexec on`, puis dépose le site :
+   `git clone --branch arena/18e6b143-takecash-2 https://github.com/ASALA77722/Takecash-2.git ravencash`
+5. Prépare le lanceur (le port réservé + tes secrets, **uniquement sur le serveur**) :
+   `cp start-serv00.sh start.sh && chmod 600 start.sh && nano start.sh`
+   puis lance-le en arrière-plan : `nohup ./start.sh > ravencash.log 2>&1 &`
+6. Dans le panneau : **WWW websites → Add new website**, domaine `<user>.serv00.net`, **Advanced settings → type « Proxy »**, cible `localhost:<port réservé>`, puis active le **SSL** sur la fiche du site.
+7. Ouvre `https://<user>.serv00.net` → connecte-toi en admin → **« 📧 Envoyer un email de test »** (Administration → Paramètres) pour prouver que le SMTP part bien. Si Gmail 465 est bloqué, utilise le SMTP du compte Serv00 (`mail<sélection>.serv00.com`, ports 465/587) dans `start.sh`.
+
+Garde-chiens (panneau → **Cron jobs**, toutes les heures, avec ton port) :
+
+```bash
+curl -sf http://127.0.0.1:<port>/health >/dev/null 2>&1 || (cd ~/ravencash && nohup ./start.sh >> ravencash.log 2>&1 &)
+```
+
+Mise à jour : `cd ~/ravencash && git pull`, puis relance le processus (`pkill -f 'node server.js'`, puis la commande `nohup` ci-dessus). Sauvegarde : télécharge régulièrement `data.db` (+ `data.db-wal`/`-shm`) par SFTP sur ton ordinateur.
+
+## ☁️ Alternative ailleurs : Fly.io (carte requise, gratuit seulement ≤ 5 $/mois)
 
 Fly.io fait tourner notre image Docker sur une petite machine **toujours allumée** à Paris (région `cdg`), avec le **HTTPS inclus** et un **volume persistant** pour la base SQLite. Le plan Free donne **5 $ d'usage chaque mois** (carte bancaire requise pour l'activer) : notre machine 512 Mo + volume 1 Go restent dans cette enveloppe. ⚠️ Si l'usage dépasse 5 $, Fly passe en facturation à la carte — surveille la page **Billing** de Fly.io les premiers mois.
 
@@ -63,6 +86,7 @@ Ouvre ensuite `https://<ton-nom-unique>.fly.dev`, connecte-toi avec le compte ad
 | **Oracle Cloud Always Free — Ampere A1 (ARM)** | Jusqu'à **2 OCPU + 12 Go de RAM**, 200 Go de stockage, 10 To de sortie, **IPv4 publique gratuite**, régions EU (Paris, Francfort…) | ✅ **Le meilleur choix** : le plus de marge, proche des visiteurs français, notre image Docker est multi-architecture et sans dépendances natives (l'ARM ne pose aucun problème) |
 | Google Cloud e2-micro | 1 Go de RAM, **régions US uniquement**, et l'**adresse IPv4 publique est facturée** (~3,65 $/mois après la 1ʳᵉ heure gratuite) | ❌ Pas vraiment gratuit pour un site public, trop juste en RAM |
 | AWS / Azure | Crédits de 6 à 12 mois puis facturation | ❌ Temporaire |
+| **Serv00** | **0 €, sans carte** : Node.js + SSH + ports réservés, sous-domaine `user.serv00.net` gratuit, ~512 Mo RAM / 3 Go disque (mutualisé) | ✅ **Le seul 100 % gratuit ailleurs qu'Oracle, sans aucun risque de facture** — compte à réactiver par une connexion tous les 3 mois, trafic modeste |
 | **Fly.io (plan Free)** | **5 $ d'usage/mois avec carte**, machine toujours allumée (« no sleeping »), volume persistant, HTTPS inclus, région Paris (cdg) | ✅ **Gratuit tant que l'usage ≤ 5 $/mois** (notre machine 512 Mo + volume 1 Go y tient) — ⚠️ au-delà, la carte est débitée : surveiller la facturation |
 
 ## 🆓 Alternative gratuite : Oracle Cloud Always Free (si Fly.io ne convient pas)
