@@ -100,8 +100,8 @@ async function vHome(){
  <h1>Fais des missions, gagne des <span class="green">points</span></h1>
  <p>📺 Sondages, jeux, vidéos : mission validée = ⭐ des points. 🏆 Le classement paie les meilleurs en euros !</p>
  <div class="rowflex" style="justify-content:center">
+ <a class="btn btn-missions" href="#/missions">🎯 Faire des missions</a>
  ${ME ? `<a class="btn" href="#/dashboard">👋 Mon tableau de bord</a>` : `<a class="btn" href="#/inscription">🚀 Inscription gratuite</a><a class="btn ghost" href="#/connexion">👋 Connexion</a>`}
- <a class="btn ghost" href="#/missions">👀 Voir les missions</a>
  </div>
  <div class="hero-emojis" aria-hidden="true"><span>📺</span><span>🎮</span><span>🎁</span><span>💸</span><span>🏆</span></div>
  <p class="small muted" style="margin-top:10px">🆓 Gratuit · 🔞 16 ans et plus</p>
@@ -315,7 +315,7 @@ async function vDashboard(){
  <a class="btn ${canWithdraw?'':'ghost'}" href="#/portefeuille">${canWithdraw?'💸 Retirer':'Portefeuille'}</a></div>
  <div class="progress" style="margin-top:12px"><i style="width:${Math.min(100, w.user.balance_cents/min*100)}%"></i></div></div>
  <div class="grid g2" style="margin-top:16px">
- <div class="card"><div class="big-emoji">🎁</div><h3>Missions</h3><p class="muted">jusqu'à ${fmtPts(Math.max(0,...(await getPublic()).categories.flatMap(c=>c.missions).map(m=>m.points)))} pts / mission</p><a class="btn" href="#/missions">🚀 C'est parti !</a></div>
+ <div class="card"><div class="big-emoji">🎁</div><h3>Missions</h3><p class="muted">jusqu'à ${fmtPts(Math.max(0,...(await getPublic()).categories.flatMap(c=>c.missions).map(m=>m.points)))} pts / mission</p><a class="btn btn-missions" href="#/missions">🎯 Faire des missions</a></div>
  <div class="card"><h3>💰 Derniers gains</h3>${recent.length?recent.map(t=>`<div class="notif"><div><strong>${t.amount_cents>=0?'+':''}${eur(t.amount_cents)}</strong> <span class="muted">${esc(t.description)}</span><br><span class="small muted">${dateFR(t.created_at)}</span></div></div>`).join(''):'<p class="muted">🚀 Lance ta première mission !</p>'}</div>
  </div>
  <div class="card" style="margin-top:16px"><h3>🔔 Notifications</h3>
