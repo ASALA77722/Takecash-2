@@ -249,6 +249,15 @@ test('headers de sécurité et fichiers statiques', async () => {
     r = await fetch(base + '/', { method: 'HEAD' });
     assert.equal(r.status, 200);
     assert.equal(await r.text(), '');
+    // Jeton aussi accepté via l'en-tête de secours X-Session-Token (navigateurs mobiles intégrés)
+    const regRes = await fetch(base + '/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Takecash': '1' }, body: JSON.stringify({ name: 'Mobile Test', email: 'mobile@test.fr', password: 'password123', dob: '1995-01-01', accept_terms: true }) });
+    assert.equal(regRes.status, 201);
+    const reg = await regRes.json();
+    const meRes = await fetch(base + '/api/me', { headers: { 'X-Session-Token': reg.token } });
+    assert.equal(meRes.status, 200);
+    assert.equal((await meRes.json()).user.email, 'mobile@test.fr');
+    const wRes = await fetch(base + '/api/wallet', { headers: { 'X-Session-Token': reg.token } });
+    assert.equal(wRes.status, 200, 'portefeuille via X-Session-Token');
     r = await fetch(base + '/api/inconnu');
     assert.equal(r.status, 401); // non connecté et route inconnue : refus explicite
   } finally { proc.kill(); }

@@ -380,12 +380,20 @@ function securityHeaders(req) {
   return h;
 }
 function sendJson(res, code, obj, req) { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...securityHeaders(req) }); res.end(JSON.stringify(obj)); }
-function cookieUser(req) {
+function reqToken(req) {
+  // Bearer, en-tête de secours (navigateurs mobiles intégrés), ou cookie de session
   const auth = (req.headers.authorization || '').match(/^Bearer ([a-f0-9]+)$/i);
-  const m = auth || (req.headers.cookie || '').match(/tc_session=([a-f0-9]+)/); if (!m) return null;
-  const s = db.prepare('SELECT user_id, expires FROM sessions WHERE token_hash=?').get(sha(m[1]));
+  if (auth) return auth[1];
+  const h = (req.headers['x-session-token'] || '').match(/^([a-f0-9]+)$/i);
+  if (h) return h[1];
+  const c = (req.headers.cookie || '').match(/tc_session=([a-f0-9]+)/);
+  return c ? c[1] : null;
+}
+function cookieUser(req) {
+  const tok = reqToken(req); if (!tok) return null;
+  const s = db.prepare('SELECT user_id, expires FROM sessions WHERE token_hash=?').get(sha(tok));
   if (!s) return null;
-  if (s.expires < now()) { db.prepare('DELETE FROM sessions WHERE token_hash=?').run(sha(m[1])); return null; }
+  if (s.expires < now()) { db.prepare('DELETE FROM sessions WHERE token_hash=?').run(sha(tok)); return null; }
   return db.prepare('SELECT * FROM users WHERE id=?').get(s.user_id) || null;
 }
 function sessionCookie(req, tok, maxAge) {
@@ -565,8 +573,8 @@ async function api(req, res, url) {
     return sj(200, { ok: true, user: pubUser(u), token: tok });
   }
   if (P === '/api/auth/logout' && M === 'POST') {
-    const m = (req.headers.authorization || '').match(/^Bearer ([a-f0-9]+)$/i) || (req.headers.cookie || '').match(/tc_session=([a-f0-9]+)/);
-    if (m) db.prepare('DELETE FROM sessions WHERE token_hash=?').run(sha(m[1]));
+    const tok = reqToken(req);
+    if (tok) db.prepare('DELETE FROM sessions WHERE token_hash=?').run(sha(tok));
     clearSessionCookie(res, req);
     return sj(200, { ok: true });
   }

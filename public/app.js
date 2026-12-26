@@ -5,10 +5,24 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const fmtPts = n => (n||0).toLocaleString('fr-FR');
 const dateFR = t => t ? new Date(+t).toLocaleDateString('fr-FR', {day:'2-digit',month:'short',year:'numeric'}) : '—';
 let ME = null, PUB = null, SETTINGS = {}, pageTimer = null;
+/* Jeton de session : mémoire + localStorage + sessionStorage, jamais bloquant.
+   Certains navigateurs mobiles intégrés refusent ou perdent localStorage :
+   la connexion doit quand même fonctionner dans la page. */
+let TOKEN = null;
+function loadToken(){ try { return localStorage.getItem('tc_token') || sessionStorage.getItem('tc_token'); } catch { try { return sessionStorage.getItem('tc_token'); } catch { return null; } } }
+function saveToken(t){ TOKEN = t || null; try { if (t) localStorage.setItem('tc_token', t); else localStorage.removeItem('tc_token'); } catch {} try { if (t) sessionStorage.setItem('tc_token', t); else sessionStorage.removeItem('tc_token'); } catch {} }
+function clearToken(){ saveToken(null); }
+TOKEN = loadToken();
 async function api(path, opts={}) {
- const r = await fetch(path, { credentials: 'include', headers: {'Content-Type':'application/json', ...(localStorage.getItem('tc_token')?{Authorization:'Bearer '+localStorage.getItem('tc_token')}:{}), ...(opts.method==='POST'?{'X-Takecash':'1'}:{})}, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
+ const tok = TOKEN || loadToken();
+ const r = await fetch(path, { credentials: 'include', headers: {'Content-Type':'application/json', ...(tok?{Authorization:'Bearer '+tok, 'X-Session-Token':tok}:{}), ...(opts.method==='POST'?{'X-Takecash':'1'}:{})}, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
  const d = await r.json().catch(()=>({}));
- if (!r.ok) throw new Error(d.error || 'Erreur réseau');
+ if (!r.ok) {
+   const e = new Error(d.error || 'Erreur réseau');
+   // Session refusée sur une page protégée : on nettoie et on repart à la connexion, sans encadré bloquant
+   if (r.status === 401 && !['/api/me','/api/auth/login','/api/auth/register'].includes(path)) { clearToken(); ME = null; renderNav(); if (!location.hash.includes('connexion')) location.hash = '#/connexion'; e.silent = true; }
+   throw e;
+ }
  return d;
 }
 function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'), 3600); }
@@ -234,7 +248,7 @@ function vRegister(){
  e.preventDefault(); const f = new FormData(e.target);
  let device = localStorage.getItem('tc_device'); if (!device){ device = Math.random().toString(36).slice(2)+Date.now(); localStorage.setItem('tc_device',device); }
  try{ const r = await api('/api/auth/register',{method:'POST',body:{name:f.get('name'),email:f.get('email'),password:f.get('password'),dob:f.get('dob'),accept_terms:f.get('accept')==='on',device_id:device, referral_code:f.get('referral_code')}});
- if(r.token) localStorage.setItem('tc_token', r.token); await refreshMe(); toast(r.message); location.hash = r.user && r.user.role==='admin' ? '#/admin' : '#/dashboard'; return;
+ if(r.token) saveToken(r.token); await refreshMe(); toast(r.message); location.hash = r.user && r.user.role==='admin' ? '#/admin' : '#/dashboard'; return;
  }catch(err){ $('#reg-result').innerHTML = `<div class="alert err">${esc(err.message)}</div>`; }
  };
 }
@@ -245,7 +259,7 @@ function vLogin(){
  <p class="small"><a href="#/reset">🔑 Mot de passe oublié ?</a></p>
  <p class="muted small center">Pas encore de compte ? <a href="#/inscription">S'inscrire</a></p></div>`;
  $('#f-login').onsubmit = async e=>{ e.preventDefault(); const f=new FormData(e.target);
-    try{ const r = await api('/api/auth/login',{method:'POST',body:{email:f.get('email'),password:f.get('password')}}); ME = r.user; if(r.token) localStorage.setItem('tc_token', r.token); await refreshMe(); if (!ME) ME = r.user; renderNav(); toast('Bienvenue'); location.hash = ME && ME.role==='admin' ? '#/admin' : '#/dashboard'; }
+    try{ const r = await api('/api/auth/login',{method:'POST',body:{email:f.get('email'),password:f.get('password')}}); ME = r.user; if(r.token) saveToken(r.token); await refreshMe(); if (!ME) ME = r.user; renderNav(); toast('Bienvenue'); location.hash = ME && ME.role==='admin' ? '#/admin' : '#/dashboard'; }
  catch(err){ $('#login-result').innerHTML = `<div class="alert err">${esc(err.message)}</div>`; } };
 }
 function vReset(initialToken){
@@ -361,9 +375,9 @@ function vProfile(){
  $('#f-profile').onsubmit = async e=>{ e.preventDefault(); const f=new FormData(e.target);
  try{ await api('/api/profile',{method:'POST',body:{name:f.get('name')}}); await refreshMe(); toast('Profil mis à jour '); }catch(err){toast(err.message)} };
  $('#f-password').onsubmit = async e=>{ e.preventDefault(); const fd=new FormData(e.target);
- try{ const r=await api('/api/change-password',{method:'POST',body:{current:fd.get('current'),password:fd.get('password')}}); localStorage.removeItem('tc_token'); ME=null; renderNav(); toast(r.message); location.hash='#/connexion'; }
+ try{ const r=await api('/api/change-password',{method:'POST',body:{current:fd.get('current'),password:fd.get('password')}}); clearToken(); ME=null; renderNav(); toast(r.message); location.hash='#/connexion'; }
  catch(err){ $('#pw-result').innerHTML=`<div class="alert err">${esc(err.message)}</div>`; } };
- $('#btn-logout').onclick = async()=>{ try{ await api('/api/auth/logout',{method:'POST',body:{}}); }catch{} localStorage.removeItem('tc_token'); ME=null; renderNav(); location.hash='#/'; };
+ $('#btn-logout').onclick = async()=>{ try{ await api('/api/auth/logout',{method:'POST',body:{}}); }catch{} clearToken(); ME=null; renderNav(); location.hash='#/'; };
  api('/api/referral').then(d=>{
    const box = $('#ref-body'); if (!box) return;
    const link = location.origin + '#/inscription?ref=' + d.code;
@@ -384,7 +398,7 @@ function vProfile(){
    if (!confirm('Supprimer définitivement votre compte et vos données personnelles ?')) return;
    const fd = new FormData(e.target);
    try{ const r = await api('/api/account/delete',{method:'POST',body:{password:fd.get('password')}});
-     localStorage.removeItem('tc_token'); ME=null; renderNav(); toast(r.message); location.hash='#/'; }
+     clearToken(); ME=null; renderNav(); toast(r.message); location.hash='#/'; }
    catch(err){ $('#del-result').innerHTML = `<div class="alert err">${esc(err.message)}</div>`; } };
 }
 async function vSupport(){
@@ -593,6 +607,7 @@ async function route(){
  if (pageTimer) { clearInterval(pageTimer); pageTimer = null; }
  const h = (location.hash || '#/').replace(/^#\//,'').split('?')[0];
  window.scrollTo(0,0);
+ await refreshMe();
  try{
  if (h.startsWith('verify/')){ await vVerify(decodeURIComponent(h.slice(7))); return; }
  if (h.startsWith('reset/')){ vReset(decodeURIComponent(h.slice(6))); return; }
@@ -615,7 +630,7 @@ async function route(){
  case 'cgu': await vLegal('cgu'); break;
  default: await vHome();
  }
- }catch(e){ $('#app').innerHTML = `<div class="alert err">${esc(e.message)} <a href="#/connexion">Se connecter</a></div>`; }
+ }catch(e){ if (!e.silent) $('#app').innerHTML = `<div class="alert err">${esc(e.message)} <a href="#/connexion">Se connecter</a></div>`; }
 }
 const burgerBtn = $('#burger');
 burgerBtn.onclick = ()=>{ const open = $('#mainnav').classList.toggle('open'); burgerBtn.setAttribute('aria-expanded', open ? 'true' : 'false'); };
