@@ -416,3 +416,41 @@ test('parrainage : bonus à la première mission validée, sans doublon', async 
     assert.ok(r.body.items.some(n => n.title.toLowerCase().includes('parrainage')));
   } finally { proc.kill(); }
 });
+
+test('connexion sociale (OAuth) : redirection prestataires et callback', async () => {
+  const { proc, base } = await startServer(3194, { GOOGLE_CLIENT_ID: 'google-client-test', GOOGLE_CLIENT_SECRET: 'secret-test', DISCORD_CLIENT_ID: 'discord-id-test', DISCORD_CLIENT_SECRET: 'secret-test' });
+  try {
+    // Apple non configuré -> retour propre avec erreur
+    let r = await fetch(base + '/api/auth/oauth/apple', { redirect: 'manual' });
+    assert.equal(r.status, 302);
+    assert.ok((r.headers.get('location') || '').includes('oauth_error=not_configured'), r.headers.get('location'));
+    // Google configuré -> redirection vers l'autorisation Google avec state + callback attendu
+    r = await fetch(base + '/api/auth/oauth/google', { redirect: 'manual' });
+    assert.equal(r.status, 302);
+    let loc = r.headers.get('location') || '';
+    assert.ok(loc.startsWith('https://accounts.google.com/'), loc);
+    assert.ok(loc.includes('client_id=google-client-test'), loc);
+    assert.ok(loc.includes('state='), loc);
+    assert.ok(decodeURIComponent(loc).includes('/api/auth/oauth/callback/google'), loc);
+    // Discord configuré -> redirection Discord
+    r = await fetch(base + '/api/auth/oauth/discord', { redirect: 'manual' });
+    assert.equal(r.status, 302);
+    loc = r.headers.get('location') || '';
+    assert.ok(loc.startsWith('https://discord.com/oauth2/authorize'), loc);
+    assert.ok(loc.includes('client_id=discord-id-test'), loc);
+    // Callback avec code/state bidon -> refus propre, aucune session
+    r = await fetch(base + '/api/auth/oauth/callback/google?code=fake&state=invalid', { redirect: 'manual' });
+    assert.equal(r.status, 302);
+    assert.ok((r.headers.get('location') || '').includes('oauth_error=state'), r.headers.get('location'));
+    // Se souvenir de moi : session 30 jours par défaut, 1 jour décoché
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Remb', email: 'remb@test.fr', password: 'password123', dob: '1995-01-01', accept_terms: true } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.ok((r.headers.get('set-cookie') || '').includes('Max-Age=2592000'), 'inscription : session 30 jours');
+    let q = await req(base, '/api/auth/login', { method: 'POST', body: { email: 'remb@test.fr', password: 'password123', remember: false } });
+    assert.equal(q.status, 200);
+    assert.ok((q.headers.get('set-cookie') || '').includes('Max-Age=86400'), 'connexion sans souvenir : 1 jour');
+    q = await req(base, '/api/auth/login', { method: 'POST', body: { email: 'remb@test.fr', password: 'password123', remember: true } });
+    assert.equal(q.status, 200);
+    assert.ok((q.headers.get('set-cookie') || '').includes('Max-Age=2592000'), 'connexion avec souvenir : 30 jours');
+  } finally { proc.kill(); }
+});

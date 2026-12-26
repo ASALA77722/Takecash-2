@@ -232,6 +232,12 @@ async function vLegal(key){
 }
 
 /* ---------- Auth ---------- */
+function oauthButtons(){
+ return `<div class="oauth-row"><p class="muted small center">ou continuer avec</p>
+ <a class="btn-oauth google" href="/api/auth/oauth/google">Continuer avec Google</a>
+ <a class="btn-oauth discord" href="/api/auth/oauth/discord">Continuer avec Discord</a>
+ <a class="btn-oauth apple" href="/api/auth/oauth/apple">Continuer avec Apple</a></div>`;
+}
 function vRegister(){
  let refInit = '';
  try { const m = location.hash.match(/[?&]ref=([^&]*)/); if (m) refInit = decodeURIComponent(m[1]).toUpperCase().slice(0, 32); } catch {}
@@ -243,7 +249,7 @@ function vRegister(){
  <label>Code de parrainage (optionnel)<input name="referral_code" value="${esc(refInit)}" maxlength="32" placeholder="Ex. AB12CD34 — laisse vide si personne ne t'a invité" style="text-transform:uppercase"></label>
  <label style="font-weight:400"><input type="checkbox" name="accept" required style="width:auto"> J'accepte les <a href="#/cgu" target="_blank">conditions d'utilisation</a> et la <a href="#/confidentialite" target="_blank">politique de confidentialité</a></label>
  <button class="btn" style="width:100%">S'inscrire</button></form>
- <div id="reg-result"></div><p class="muted small center">Déjà inscrit ? <a href="#/connexion">Se connecter</a></p></div>`;
+ <div id="reg-result"></div>${oauthButtons()}<p class="muted small center">Déjà inscrit ? <a href="#/connexion">Se connecter</a></p></div>`;
  $('#f-reg').onsubmit = async e=>{
  e.preventDefault(); const f = new FormData(e.target);
  let device = localStorage.getItem('tc_device'); if (!device){ device = Math.random().toString(36).slice(2)+Date.now(); localStorage.setItem('tc_device',device); }
@@ -255,11 +261,12 @@ function vRegister(){
 function vLogin(){
  $('#app').innerHTML = `<div class="formwrap card"><h1 style="font-size:28px">👋 Connexion</h1>
  <form id="f-login"><label>Email<input name="email" type="email" required autocomplete="email"></label><label>Mot de passe<input name="password" type="password" required autocomplete="current-password"></label>
- <button class="btn" style="width:100%">Se connecter</button></form><div id="login-result"></div>
+ <label style="font-weight:400"><input type="checkbox" name="remember" checked style="width:auto"> Se souvenir de moi (30 jours)</label>
+ <button class="btn" style="width:100%">Se connecter</button></form><div id="login-result"></div>${oauthButtons()}
  <p class="small"><a href="#/reset">🔑 Mot de passe oublié ?</a></p>
  <p class="muted small center">Pas encore de compte ? <a href="#/inscription">S'inscrire</a></p></div>`;
  $('#f-login').onsubmit = async e=>{ e.preventDefault(); const f=new FormData(e.target);
-    try{ const r = await api('/api/auth/login',{method:'POST',body:{email:f.get('email'),password:f.get('password')}}); ME = r.user; if(r.token) saveToken(r.token); await refreshMe(); if (!ME) ME = r.user; renderNav(); toast('Bienvenue'); location.hash = ME && ME.role==='admin' ? '#/admin' : '#/dashboard'; }
+    try{ const r = await api('/api/auth/login',{method:'POST',body:{email:f.get('email'),password:f.get('password'),remember:f.get('remember')==='on'}}); ME = r.user; if(r.token) saveToken(r.token); await refreshMe(); if (!ME) ME = r.user; renderNav(); toast('Bienvenue'); location.hash = ME && ME.role==='admin' ? '#/admin' : '#/dashboard'; }
  catch(err){ $('#login-result').innerHTML = `<div class="alert err">${esc(err.message)}</div>`; } };
 }
 function vReset(initialToken){
@@ -712,4 +719,15 @@ document.addEventListener('click', (e) => {
   }, 500);
 });
 window.addEventListener('hashchange', route);
-(async()=>{ await refreshMe(); route(); })();
+(async()=>{
+ try {
+   const q = new URLSearchParams(location.search);
+   const tok = q.get('tc_token'), oerr = q.get('oauth_error');
+   if (tok) saveToken(tok);
+   if (tok || oerr) {
+     history.replaceState({}, '', location.pathname + location.hash);
+     if (oerr) setTimeout(()=>toast(({not_configured:'Cette connexion sociale n’est pas encore activée par l’administrateur.', state:'Lien de connexion expiré, réessaie.', banned:'Compte suspendu.', account_exists:'Un compte existe déjà avec cet email : connecte-toi avec ton mot de passe.', provider:'Le prestataire n’a pas répondu, réessaie.'})[oerr] || 'Connexion sociale impossible pour le moment.'), 300);
+   }
+ } catch {}
+ await refreshMe(); route();
+})();

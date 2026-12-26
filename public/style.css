@@ -370,3 +370,12 @@ nav#mainnav a.btn:hover{color:#0c0e11}
 .btn.gold{background:linear-gradient(180deg,#d3dae4 0%,#9fabbb 55%,#75839a 100%)}
 #toast{background:linear-gradient(180deg,#c6cedb,#939eae)}
 .logo .green{background:linear-gradient(92deg,#d9e0ea 15%,#8793a5 95%);-webkit-background-clip:text;background-clip:text}
+
+/* Boutons de connexion sociale */
+.oauth-row{margin-top:18px;border-top:1px solid var(--line);padding-top:14px;display:flex;flex-direction:column;gap:10px}
+.btn-oauth{display:block;text-align:center;padding:12px 16px;border-radius:14px;font-weight:700;text-decoration:none;font-size:15px;transition:transform .15s ease,filter .15s ease}
+.btn-oauth:hover{filter:brightness(1.08)}
+.btn-oauth:active{transform:scale(.98)}
+.btn-oauth.google{background:linear-gradient(180deg,#e8ecf2,#adb9ca);color:#14181e}
+.btn-oauth.discord{background:linear-gradient(180deg,#5b67e8,#454fc2);color:#fff}
+.btn-oauth.apple{background:linear-gradient(180deg,#171b21,#05070a);color:#f2f4f7;border:1px solid #454f5f}

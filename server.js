@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS users(
  verify_token TEXT DEFAULT '', reset_token TEXT DEFAULT '', reset_expires INTEGER DEFAULT 0,
  signup_ip TEXT DEFAULT '', device_id TEXT DEFAULT '', flagged INTEGER NOT NULL DEFAULT 0,
  referral_code TEXT DEFAULT '', referred_by INTEGER NOT NULL DEFAULT 0,
+ provider TEXT DEFAULT '', provider_id TEXT DEFAULT '',
  balance_cents INTEGER NOT NULL DEFAULT 0, pending_cents INTEGER NOT NULL DEFAULT 0,
  total_earned_cents INTEGER NOT NULL DEFAULT 0, bonus_total_cents INTEGER NOT NULL DEFAULT 0,
  created_at INTEGER NOT NULL, last_login_at INTEGER DEFAULT 0);
@@ -93,6 +94,9 @@ CREATE TABLE IF NOT EXISTS audit_logs(
   const userCols = db.prepare("PRAGMA table_info(users)").all().map(c => c.name);
   if (!userCols.includes('referral_code')) db.exec("ALTER TABLE users ADD COLUMN referral_code TEXT DEFAULT ''");
   if (!userCols.includes('referred_by')) db.exec("ALTER TABLE users ADD COLUMN referred_by INTEGER NOT NULL DEFAULT 0");
+  if (!userCols.includes('provider')) db.exec("ALTER TABLE users ADD COLUMN provider TEXT DEFAULT ''");
+  if (!userCols.includes('provider_id')) db.exec("ALTER TABLE users ADD COLUMN provider_id TEXT DEFAULT ''");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_provider ON users(provider, provider_id) WHERE provider<>''");
 }
 
 /* ---------------- Helpers ---------------- */
@@ -362,7 +366,10 @@ function readBody(req) {
     req.on('data', c => { if (tooBig) return; d += c; if (d.length > 1e6) { tooBig = true; d = ''; } });
     req.on('end', () => {
       if (tooBig) { const e = new Error('Corps de requête trop volumineux.'); e.code = 'PAYLOAD_TOO_LARGE'; return rej(e); }
-      try { const v = d ? JSON.parse(d) : {}; res(v && typeof v === 'object' && !Array.isArray(v) ? v : {}); } catch { res({}); }
+      try { const v = d ? JSON.parse(d) : {}; res(v && typeof v === 'object' && !Array.isArray(v) ? v : {}); } catch {
+        try { if (d && String(req.headers['content-type'] || '').includes('application/x-www-form-urlencoded')) { const o = {}; for (const [k, v] of new URLSearchParams(d)) o[k] = v; return res(o); } } catch {}
+        res({});
+      }
     });
     req.on('error', rej);
   });
@@ -399,10 +406,10 @@ function cookieUser(req) {
 function sessionCookie(req, tok, maxAge) {
   return `tc_session=${tok}; HttpOnly; Path=/; Max-Age=${maxAge}; SameSite=Lax${isHttpsReq(req) ? '; Secure' : ''}`;
 }
-function makeSession(res, userId, req) {
+function makeSession(res, userId, req, days = 30) {
   const tok = uid(32);
-  db.prepare('INSERT INTO sessions(token_hash,user_id,expires) VALUES(?,?,?)').run(sha(tok), userId, now() + 7 * 86400e3);
-  res.setHeader('Set-Cookie', sessionCookie(req, tok, 7 * 86400));
+  db.prepare('INSERT INTO sessions(token_hash,user_id,expires) VALUES(?,?,?)').run(sha(tok), userId, now() + days * 86400e3);
+  res.setHeader('Set-Cookie', sessionCookie(req, tok, days * 86400));
   return tok;
 }
 function clearSessionCookie(res, req) { res.setHeader('Set-Cookie', sessionCookie(req, '', 0)); }
@@ -410,7 +417,7 @@ function clearSessionCookie(res, req) { res.setHeader('Set-Cookie', sessionCooki
 const DUMMY_HASH = hashPw('ravencash-temps-constant');
 const pubUser = (u) => u && ({ id: u.id, email: u.email, name: u.name, dob: u.dob, age: Math.max(0, ageOf(u.dob)), role: u.role, status: u.status, email_verified: !!u.email_verified,
   balance_cents: u.balance_cents, pending_cents: u.pending_cents, total_earned_cents: u.total_earned_cents, bonus_total_cents: u.bonus_total_cents, flagged: u.flagged,
-  referral_code: u.referral_code || '', referred_by: u.referred_by || 0 });
+  referral_code: u.referral_code || '', referred_by: u.referred_by || 0, provider: u.provider || '' });
 const applyMacros = (url, uid, ext) => (url || '').replaceAll('{user_id}', String(uid)).replaceAll('{subid}', String(uid)).replaceAll('{external_id}', String(ext || '')).replaceAll('{click_id}', String(ext || ''));
 const totalPoints = (uid) => db.prepare("SELECT COALESCE(SUM(points),0) p FROM conversions WHERE user_id=? AND status='validated'").get(uid).p;
 function palierInfo(userId) {
@@ -434,9 +441,73 @@ function myLeaderboardRank(userId, type) {
   const better = db.prepare(`SELECT COUNT(*) c FROM (SELECT user_id FROM conversions WHERE status='validated' AND validated_at>=? GROUP BY user_id HAVING SUM(points) > ?)`).get(start, me.pts).c;
   return { rank: better + 1, points: me.pts, user_id: userId };
 }
+/* ---------------- Connexion sociale (OAuth2) : Google / Discord / Apple ---------------- */
+const OAUTH_STATE = new Map();
+function oauthConfigured(pr) {
+  if (pr === 'google') return !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+  if (pr === 'discord') return !!(process.env.DISCORD_CLIENT_ID && process.env.DISCORD_CLIENT_SECRET);
+  if (pr === 'apple') return !!(process.env.APPLE_CLIENT_ID && process.env.APPLE_TEAM_ID && process.env.APPLE_KEY_ID && process.env.APPLE_PRIVATE_KEY);
+  return false;
+}
+function oauthRedirectUri(req, pr) {
+  const base = process.env.APP_URL ? APP_BASE : `${isHttpsReq(req) ? 'https' : 'http'}://${req.headers.host || 'localhost'}`;
+  return `${base}/api/auth/oauth/callback/${pr}`;
+}
+function oauthRedirect(res, req, location) { res.writeHead(302, { Location: location, ...securityHeaders(req) }); res.end(); }
+function oauthError(res, req, code) { oauthRedirect(res, req, `/?oauth_error=${code}#/connexion`); }
+function appleClientSecret() {
+  const nowSec = Math.floor(now() / 1000);
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const data = `${b64({ alg: 'ES256', kid: process.env.APPLE_KEY_ID, typ: 'JWT' })}.${b64({ iss: process.env.APPLE_TEAM_ID, iat: nowSec, exp: nowSec + 3600, aud: 'https://appleid.apple.com', sub: process.env.APPLE_CLIENT_ID })}`;
+  let pem = String(process.env.APPLE_PRIVATE_KEY).replace(/\\n/g, '\n');
+  if (!pem.includes('BEGIN')) pem = `-----BEGIN PRIVATE KEY-----\n${pem}\n-----END PRIVATE KEY-----`;
+  const sig = crypto.sign('sha256', Buffer.from(data), { key: crypto.createPrivateKey(pem), dsaEncoding: 'ieee-p1363' });
+  return `${data}.${sig.toString('base64url')}`;
+}
+let appleKeysCache = { at: 0, keys: [] };
+async function verifyAppleIdToken(idToken) {
+  if (!idToken) throw new Error('no id_token');
+  const parts = String(idToken).split('.'); if (parts.length !== 3) throw new Error('bad jwt');
+  const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+  const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+  if (now() - appleKeysCache.at > 3600e3) {
+    const r = await fetch('https://appleid.apple.com/auth/keys', { signal: AbortSignal.timeout(15000) });
+    const j = await r.json().catch(() => ({}));
+    appleKeysCache = { at: now(), keys: j.keys || [] };
+  }
+  const jwk = appleKeysCache.keys.find(k => k.kid === header.kid); if (!jwk) throw new Error('apple key');
+  const pub = crypto.createPublicKey({ key: jwk, format: 'jwk' });
+  const ok = crypto.verify('RSA-SHA256', Buffer.from(`${parts[0]}.${parts[1]}`), { key: pub, padding: crypto.constants.RSA_PKCS1_PADDING }, Buffer.from(parts[2], 'base64url'));
+  if (!ok || claims.iss !== 'https://appleid.apple.com' || claims.aud !== process.env.APPLE_CLIENT_ID || !claims.exp || claims.exp < Math.floor(now() / 1000)) throw new Error('apple verify');
+  return claims;
+}
+async function oauthProfile(pr, code, redirectUri, params) {
+  const form = new URLSearchParams();
+  let tokenUrl;
+  if (pr === 'google') { tokenUrl = 'https://oauth2.googleapis.com/token'; form.set('client_id', process.env.GOOGLE_CLIENT_ID); form.set('client_secret', process.env.GOOGLE_CLIENT_SECRET); }
+  else if (pr === 'discord') { tokenUrl = 'https://discord.com/api/oauth2/token'; form.set('client_id', process.env.DISCORD_CLIENT_ID); form.set('client_secret', process.env.DISCORD_CLIENT_SECRET); }
+  else { tokenUrl = 'https://appleid.apple.com/auth/token'; form.set('client_id', process.env.APPLE_CLIENT_ID); form.set('client_secret', appleClientSecret()); }
+  form.set('code', code); form.set('grant_type', 'authorization_code'); form.set('redirect_uri', redirectUri);
+  const tr = await fetch(tokenUrl, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body: form.toString(), signal: AbortSignal.timeout(15000) });
+  const tj = await tr.json().catch(() => ({}));
+  if (!tr.ok || (!tj.access_token && pr !== 'apple')) throw new Error('token exchange failed');
+  if (pr === 'apple') {
+    const claims = await verifyAppleIdToken(tj.id_token);
+    let name = '';
+    try { const u = JSON.parse(params.user || '{}'); name = [u.name && u.name.firstName, u.name && u.name.lastName].filter(Boolean).join(' '); } catch {}
+    return { sub: String(claims.sub), email: claims.email ? String(claims.email).toLowerCase() : '', emailVerified: claims.email_verified === true || claims.email_verified === 'true', name };
+  }
+  const infoUrl = pr === 'google' ? 'https://openidconnect.googleapis.com/v1/userinfo' : 'https://discord.com/api/users/@me';
+  const ur = await fetch(infoUrl, { headers: { Authorization: 'Bearer ' + tj.access_token, Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
+  const uj = await ur.json().catch(() => ({}));
+  if (!ur.ok) throw new Error('userinfo failed');
+  if (pr === 'google') return { sub: String(uj.sub), email: (uj.email || '').toLowerCase(), emailVerified: uj.email_verified === true, name: uj.name || '' };
+  return { sub: String(uj.id), email: (uj.email || '').toLowerCase(), emailVerified: uj.verified === true, name: uj.global_name || uj.username || '' };
+}
 function publicSettings() {
   return { withdraw_min_cents: +getSetting('withdraw_min_cents', 500), withdraw_methods: getSetting('withdraw_methods', 'PayPal,Virement bancaire').split(',').map(s => s.trim()).filter(Boolean),
     bonus_weekly: [1, 2, 3].map(i => +getSetting('bonus_weekly_' + i, 0)), bonus_monthly: [1, 2, 3].map(i => +getSetting('bonus_monthly_' + i, 0)), require_verified: getSetting('require_verified', '0') === '1', palier_points: +getSetting('palier_points', 1500000),
+    oauth: { google: oauthConfigured('google'), discord: oauthConfigured('discord'), apple: oauthConfigured('apple') },
     legal_editor: getSetting('legal_editor', ''), legal_address: getSetting('legal_address', ''), legal_email: getSetting('legal_email', ''), legal_host: getSetting('legal_host', '') };
 }
 
@@ -568,7 +639,7 @@ async function api(req, res, url) {
     if (!u || !checkPw(str(body.password), u.password_hash)) return sj(401, { error: 'Email ou mot de passe incorrect.' });
     if (u.status === 'deleted') return sj(403, { error: 'Ce compte a été supprimé.' });
     if (u.status === 'banned') return sj(403, { error: 'Compte suspendu. Contactez l\u2019assistance.' });
-    const tok = makeSession(res, u.id, req);
+    const tok = makeSession(res, u.id, req, body.remember === false ? 1 : 30); // « Se souvenir de moi » : 30 jours, sinon 1 jour
     db.prepare('UPDATE users SET last_login_at=? WHERE id=?').run(now(), u.id);
     return sj(200, { ok: true, user: pubUser(u), token: tok });
   }
@@ -579,6 +650,58 @@ async function api(req, res, url) {
     return sj(200, { ok: true });
   }
   if (P === '/api/me' && M === 'GET') return sj(200, { user: user ? { ...pubUser(user), points: totalPoints(user.id) } : null, settings: publicSettings(), palier: palierInfo(user ? user.id : null) });
+  /* Connexion sociale : démarrage (redirection prestataire) puis callback */
+  if (P.startsWith('/api/auth/oauth/') && M === 'GET' && !P.includes('/callback/')) {
+    const pr = P.split('/').pop();
+    if (!['google', 'discord', 'apple'].includes(pr)) { oauthError(res, req, 'provider'); return; }
+    if (!oauthConfigured(pr)) { oauthError(res, req, 'not_configured'); return; }
+    if (OAUTH_STATE.size > 200) for (const [k, v] of OAUTH_STATE) if (v.exp < now()) OAUTH_STATE.delete(k);
+    const state = uid(24);
+    OAUTH_STATE.set(state, { provider: pr, exp: now() + 10 * 60e3 });
+    const q = new URLSearchParams({ client_id: pr === 'google' ? process.env.GOOGLE_CLIENT_ID : pr === 'discord' ? process.env.DISCORD_CLIENT_ID : process.env.APPLE_CLIENT_ID, redirect_uri: oauthRedirectUri(req, pr), response_type: 'code', state });
+    let url;
+    if (pr === 'google') { q.set('scope', 'openid email profile'); q.set('prompt', 'select_account'); url = 'https://accounts.google.com/o/oauth2/v2/auth?' + q; }
+    else if (pr === 'discord') { q.set('scope', 'identify email'); q.set('prompt', 'consent'); url = 'https://discord.com/oauth2/authorize?' + q; }
+    else { q.set('scope', 'name email'); q.set('response_mode', 'form_post'); url = 'https://appleid.apple.com/auth/authorize?' + q; }
+    oauthRedirect(res, req, url);
+    return;
+  }
+  const oauthCb = P.match(/^\/api\/auth\/oauth\/callback\/(google|discord|apple)$/);
+  if (oauthCb && (M === 'GET' || M === 'POST')) {
+    const pr = oauthCb[1];
+    const params = M === 'POST' ? body : Object.fromEntries(url.searchParams);
+    const st = params.state ? OAUTH_STATE.get(String(params.state)) : null;
+    if (params.state) OAUTH_STATE.delete(String(params.state));
+    if (!params.code || !st || st.provider !== pr || st.exp < now()) { oauthError(res, req, 'state'); return; }
+    try {
+      const prof = await oauthProfile(pr, String(params.code), oauthRedirectUri(req, pr), params);
+      const email = (prof.email || '').toLowerCase();
+      let user2 = db.prepare('SELECT * FROM users WHERE provider=? AND provider_id=?').get(pr, prof.sub);
+      if (!user2 && email) {
+        const byEmail = db.prepare('SELECT * FROM users WHERE email=?').get(email);
+        if (byEmail && prof.emailVerified) { db.prepare('UPDATE users SET provider=?, provider_id=? WHERE id=?').run(pr, prof.sub, byEmail.id); user2 = byEmail; }
+        else if (byEmail) { oauthError(res, req, 'account_exists'); return; }
+      }
+      if (!user2) {
+        const finalEmail = email || `${pr}.${prof.sub}@oauth.ravencash`;
+        if (db.prepare('SELECT id FROM users WHERE email=?').get(finalEmail)) { oauthError(res, req, 'account_exists'); return; }
+        const isFirst = db.prepare('SELECT COUNT(*) c FROM users').get().c === 0;
+        const id = db.prepare('INSERT INTO users(email,password_hash,name,dob,role,email_verified,signup_ip,device_id,flagged,referral_code,referred_by,provider,provider_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+          .run(finalEmail, hashPw(uid(24)), prof.name || 'Utilisateur', '', isFirst ? 'admin' : 'user', email ? 1 : 0, ip, '', 0, freshRefCode(), 0, pr, prof.sub, now()).lastInsertRowid;
+        user2 = db.prepare('SELECT * FROM users WHERE id=?').get(id);
+        notify(id, 'Bienvenue sur RavenCash', 'Compte créé avec la connexion ' + pr + ' — bon gain !');
+      }
+      if (user2.status === 'deleted' || user2.status === 'banned') { oauthError(res, req, 'banned'); return; }
+      db.prepare('UPDATE users SET last_login_at=? WHERE id=?').run(now(), user2.id);
+      const tok = makeSession(res, user2.id, req, 30);
+      oauthRedirect(res, req, `/?tc_token=${tok}#/${user2.role === 'admin' ? 'admin' : 'dashboard'}`);
+      return;
+    } catch (e) {
+      console.error('[RavenCash] OAuth ' + pr + ':', e.message);
+      oauthError(res, req, 'provider');
+      return;
+    }
+  }
   if (!user) return sj(401, { error: 'Connexion requise.' });
   if (M === 'POST' && req.headers['x-takecash'] !== '1') return sj(403, { error: 'Requête refusée (protection CSRF).' });
   if (user.status === 'banned' || user.status === 'deleted') return sj(403, { error: 'Compte suspendu.' });
