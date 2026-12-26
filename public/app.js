@@ -538,10 +538,10 @@ async function vAdmin(){
  <label>Adresse de l'éditeur<input name="legal_address" maxlength="500" value="${esc(r.legal_address||'')}" placeholder="Adresse complète"></label>
  <label>Email de contact public<input name="legal_email" type="email" maxlength="254" value="${esc(r.legal_email||'')}" placeholder="contact@votredomaine.fr"></label>
  <label>Hébergeur (nom + adresse)<input name="legal_host" maxlength="500" value="${esc(r.legal_host||'')}" placeholder="Ex. Hébergeur SAS, adresse…"></label>
- <label style="font-weight:400"><input type="checkbox" name="require_verified" style="width:auto" ${r.require_verified==='1'?'checked':''}> Exiger un email vérifié avant les missions (nécessite la messagerie)</label>
+ <label style="font-weight:400"><input type="checkbox" name="require_verified" style="width:auto" ${(r.require_verified===true||r.require_verified==='1')?'checked':''}> Exiger un email vérifié avant les missions (nécessite la messagerie)</label>
  <p class="small muted">Messagerie : ${d.mail_configured?' configurée (les emails de vérification/réinitialisation sont envoyés)':'️ non configurée — emails non envoyés, vérification et réinitialisation manuelles possibles par l\u2019admin'}</p>
  <button class="btn">Enregistrer</button><div id="set-result"></div></form>
- <div class="card"><h3>Distribuer les bonus</h3><p class="muted">Versement idempotent : un bonus par utilisateur et par période, prélevé sur la trésorerie, en plus des récompenses de missions dues.</p>
+ <div class="card"><h3>Distribuer les bonus</h3><p class="muted">Versement idempotent : un bonus par utilisateur et par période, prélevé sur la trésorerie. Les missions donnent des points ; c’est le classement qui paie.</p>
  <div class="rowflex"><button class="btn gold" id="btn-bonus-weekly">Bonus hebdomadaires</button><button class="btn gold" id="btn-bonus-monthly">Bonus mensuels</button></div><div id="bonus-result"></div>
  <h3 style="margin-top:22px">Messages d'assistance</h3><div id="admin-support"><p class="muted">Chargement…</p></div></div></div>`;
  } else if (tab==='audit'){

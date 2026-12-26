@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS users(
  id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL DEFAULT '',
  name TEXT NOT NULL, dob TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT 'user',
  status TEXT NOT NULL DEFAULT 'active', email_verified INTEGER NOT NULL DEFAULT 0,
- verify_token TEXT DEFAULT '', verify_sent_at INTEGER DEFAULT 0, reset_token TEXT DEFAULT '', reset_expires INTEGER DEFAULT 0,
+ verify_token TEXT DEFAULT '', verify_sent_at INTEGER DEFAULT 0, verify_expires INTEGER DEFAULT 0, reset_token TEXT DEFAULT '', reset_expires INTEGER DEFAULT 0,
  signup_ip TEXT DEFAULT '', device_id TEXT DEFAULT '', flagged INTEGER NOT NULL DEFAULT 0,
  referral_code TEXT DEFAULT '', referred_by INTEGER NOT NULL DEFAULT 0,
  provider TEXT DEFAULT '', provider_id TEXT DEFAULT '',
@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS audit_logs(
   if (!userCols.includes('provider')) db.exec("ALTER TABLE users ADD COLUMN provider TEXT DEFAULT ''");
   if (!userCols.includes('provider_id')) db.exec("ALTER TABLE users ADD COLUMN provider_id TEXT DEFAULT ''");
   if (!userCols.includes('verify_sent_at')) db.exec("ALTER TABLE users ADD COLUMN verify_sent_at INTEGER DEFAULT 0");
+  if (!userCols.includes('verify_expires')) db.exec("ALTER TABLE users ADD COLUMN verify_expires INTEGER DEFAULT 0");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_provider ON users(provider, provider_id) WHERE provider<>''");
 }
 
@@ -242,7 +243,7 @@ function mailConfigured() { return !!(process.env.SMTP_HOST || process.env.MAIL_
 async function sendVerifyMail(u) {
   if (!u || u.email_verified) return false;
   const t = uid(24);
-  db.prepare('UPDATE users SET verify_token=?, verify_sent_at=? WHERE id=?').run(sha(t), now(), u.id);
+  db.prepare('UPDATE users SET verify_token=?, verify_sent_at=?, verify_expires=? WHERE id=?').run(sha(t), now(), now() + 48 * 3600e3, u.id);
   try { return await sendMail(u.email, 'Vérifiez votre email RavenCash',
     'Bonjour,\r\n\r\nConfirmez votre adresse email pour activer les récompenses RavenCash :\r\n' + APP_BASE + '/#/verify/' + t + '\r\n\r\nSi vous n’êtes pas à l’origine de cette inscription, ignorez cet email.'); }
   catch (e) { console.error('[RavenCash] Échec envoi email de vérification:', e.message); return false; }
@@ -293,6 +294,14 @@ function maybeReferralRewards(filleulId) {
    classement, les prix collectifs, le palier et le parrainage. */
 function validateConversion(conv, revenueCents) {
   revenueCents = Math.max(0, Math.round(+revenueCents || 0));
+  if (getSetting('require_verified', '0') === '1') {
+    const uu = db.prepare('SELECT email_verified FROM users WHERE id=?').get(conv.user_id);
+    if (uu && !uu.email_verified) {
+      db.prepare("UPDATE conversions SET revenue_cents=?, note='EN_ATTENTE_VERIFICATION_EMAIL' WHERE id=?").run(revenueCents, conv.id);
+      notify(conv.user_id, 'Mission en attente de vérification', 'Ta mission est validée par le partenaire, mais ton email n’est pas encore vérifié : tes points seront débloqués automatiquement dès la vérification de ton email.');
+      return { ok: false, reason: 'email_not_verified' };
+    }
+  }
   setSetting('treasury_cents', parseInt(getSetting('treasury_cents', '0'), 10) + revenueCents);
   setSetting('revenue_total_cents', parseInt(getSetting('revenue_total_cents', '0'), 10) + revenueCents);
   db.prepare("UPDATE conversions SET status='validated', revenue_cents=?, validated_at=?, note='' WHERE id=?").run(revenueCents, now(), conv.id);
@@ -311,6 +320,13 @@ function validateConversion(conv, revenueCents) {
   } catch {}
   return { ok: true };
 }
+/* Dès que l'email est vérifié, les missions validées mais bloquées comptent leurs points. */
+function releaseHeldConversions(userId) {
+  try {
+    const rows = db.prepare("SELECT * FROM conversions WHERE user_id=? AND status='pending' AND note='EN_ATTENTE_VERIFICATION_EMAIL'").all(userId);
+    for (const c of rows) validateConversion(c, c.revenue_cents || 0);
+  } catch (e) { console.error('[RavenCash] Déblocage missions après vérification:', e.message); }
+}
 
 /* ---------------- Initialisation (aucune donnée inventée) ----------------
    - Paramètres par défaut à 0 : aucun argent fictif, aucun bonus promis non financé.
@@ -319,7 +335,7 @@ function validateConversion(conv, revenueCents) {
      dans l'environnement et qu'aucun administrateur n'existe encore. */
 function seed() {
   const defaults = { withdraw_min_cents: 500, withdraw_methods: 'PayPal,Virement bancaire', treasury_cents: 0, revenue_total_cents: 0,
-    bonus_weekly_1: 0, bonus_weekly_2: 0, bonus_weekly_3: 0, bonus_monthly_1: 0, bonus_monthly_2: 0, bonus_monthly_3: 0, require_verified: 0, palier_points: 550000, palier_reward_cents: 0,
+    bonus_weekly_1: 0, bonus_weekly_2: 0, bonus_weekly_3: 0, bonus_monthly_1: 0, bonus_monthly_2: 0, bonus_monthly_3: 0, require_verified: 1, palier_points: 550000, palier_reward_cents: 0,
     collective_goal_points: 550000, collective_budget_cents: 580000, collective_escrow_cents: 0,
     referral_filleul_cents: 50, referral_parrain_cents: 50 };
   for (const [k, v] of Object.entries(defaults)) if (getSetting(k, null) === null) setSetting(k, v);
@@ -356,6 +372,8 @@ if (!getSetting('podium_defaults_v2', '')) {
   for (const [k, v] of Object.entries(invented)) if (String(getSetting(k, '')) === v) setSetting(k, '0');
   setSetting('podium_defaults_v2', '1');
 }
+// Vérification email obligatoire pour les missions (décision du propriétaire)
+if (!getSetting('require_verified_v1', '')) { if (String(getSetting('require_verified', '1')) === '0') setSetting('require_verified', '1'); setSetting('require_verified_v1', '1'); }
 // Codes de parrainage des comptes créés avant le système : génération unique si manquant.
 for (const u of db.prepare("SELECT id FROM users WHERE referral_code='' OR referral_code IS NULL").all())
   db.prepare('UPDATE users SET referral_code=? WHERE id=?').run(freshRefCode(), u.id);
@@ -612,8 +630,8 @@ async function api(req, res, url) {
     const refCode = freshRefCode();
     const refInput = str(body.referral_code || body.ref || body.code, 32).trim().toUpperCase();
     const parrainRow = refInput ? db.prepare('SELECT id FROM users WHERE referral_code=?').get(refInput) : null;
-    const id = db.prepare('INSERT INTO users(email,password_hash,name,dob,role,verify_token,signup_ip,device_id,flagged,referral_code,referred_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(email, hashPw(password), name || 'Utilisateur', dob, role, sha(token), ip, device_id, flagged, refCode, parrainRow ? parrainRow.id : 0, now()).lastInsertRowid;
+    const id = db.prepare('INSERT INTO users(email,password_hash,name,dob,role,verify_token,verify_expires,signup_ip,device_id,flagged,referral_code,referred_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(email, hashPw(password), name || 'Utilisateur', dob, role, sha(token), now() + 48 * 3600e3, ip, device_id, flagged, refCode, parrainRow ? parrainRow.id : 0, now()).lastInsertRowid;
     const sessionToken = makeSession(res, id, req);
     notify(id, 'Bienvenue sur RavenCash', 'Vérifiez votre email pour activer les récompenses.');
     let mailSent = false;
@@ -627,7 +645,12 @@ async function api(req, res, url) {
   if (P === '/api/auth/verify' && M === 'POST') {
     const u = db.prepare('SELECT * FROM users WHERE verify_token=?').get(sha(str(body.token, 200)));
     if (!u) return sj(400, { error: 'Lien de vérification invalide ou déjà utilisé.' });
-    db.prepare("UPDATE users SET email_verified=1, verify_token='' WHERE id=?").run(u.id);
+    if (u.verify_expires && u.verify_expires < now()) {
+      db.prepare("UPDATE users SET verify_token='', verify_expires=0 WHERE id=?").run(u.id);
+      return sj(400, { error: 'Lien expiré : renvoie-toi un email de vérification depuis ton tableau de bord.' });
+    }
+    db.prepare("UPDATE users SET email_verified=1, verify_token='', verify_expires=0 WHERE id=?").run(u.id);
+    releaseHeldConversions(u.id);
     return sj(200, { ok: true });
   }
   if (P === '/api/auth/forgot' && M === 'POST') {
@@ -884,7 +907,7 @@ async function api(req, res, url) {
       if (body.status) db.prepare('UPDATE users SET status=? WHERE id=?').run(body.status, id);
       if (body.role) db.prepare('UPDATE users SET role=? WHERE id=?').run(body.role, id);
       if (body.flagged !== undefined) db.prepare('UPDATE users SET flagged=? WHERE id=?').run(body.flagged ? 1 : 0, id);
-      if (body.verify_email) { db.prepare("UPDATE users SET email_verified=1, verify_token='' WHERE id=?").run(id); notify(id, 'Email vérifié', 'Votre compte a été vérifié manuellement par un administrateur.'); }
+      if (body.verify_email) { db.prepare("UPDATE users SET email_verified=1, verify_token='', verify_expires=0 WHERE id=?").run(id); notify(id, 'Email vérifié', 'Votre compte a été vérifié manuellement par un administrateur.'); releaseHeldConversions(id); }
       if (body.reset_password) {
         db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashPw(str(body.reset_password)), id);
         db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);

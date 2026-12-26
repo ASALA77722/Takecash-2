@@ -108,7 +108,15 @@ test('parcours complet de publication', async () => {
     assert.equal(r.status, 201, JSON.stringify(r.body));
     const missionId = r.body.id;
 
-    // 3) Démarrage par jeton seul, anti-doublon pending, complétion manuelle, validation admin
+    // 3) Email non vérifié : mission refusée. Vérification via le lien reçu par email, puis démarrage OK
+    r = await req(base, '/api/missions/start', { method: 'POST', token: aliceTok, body: { mission_id: missionId } });
+    assert.equal(r.status, 403, 'mission refusée tant que l’email n’est pas vérifié');
+    const amail = await waitMail('/#/verify/', 'alice@test.fr');
+    const atok = (amail.text.match(/#\/verify\/([a-f0-9]+)/) || [])[1];
+    assert.ok(atok, 'lien de vérification reçu par email');
+    r = await req(base, '/api/auth/verify', { method: 'POST', body: { token: atok } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    // Démarrage par jeton seul, anti-doublon pending, complétion manuelle, validation admin
     r = await req(base, '/api/missions/start', { method: 'POST', token: aliceTok, body: { mission_id: missionId } });
     assert.equal(r.status, 201, JSON.stringify(r.body));
     const convId = r.body.conversion_id;
@@ -291,7 +299,7 @@ test('classement collectif mensuel : objectif, séquestre, déblocage, distribut
     const aliceTok = r.body.token;
 
     // Objectif collectif réduit pour le test (250 points) + trésorerie réelle de test
-    r = await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { treasury_cents: 600000, collective_goal_points: 250 } });
+    r = await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { treasury_cents: 600000, collective_goal_points: 250, require_verified: '0' } });
     assert.equal(r.status, 200);
     r = await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { collective_goal_points: -5 } });
     assert.equal(r.status, 400, 'objectif négatif refusé');
@@ -367,7 +375,7 @@ test('parrainage : bonus à la première mission validée, sans doublon', async 
     let r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Admin Ref', email: 'admin-ref@test.fr', password: 'password123', dob: '1990-01-01', accept_terms: true } });
     assert.equal(r.status, 201);
     const adminTok = r.body.token;
-    await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { treasury_cents: 100000 } });
+    await req(base, '/api/admin/settings', { method: 'POST', token: adminTok, body: { treasury_cents: 100000, require_verified: '0' } });
 
     // Parrain
     r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Parrain', email: 'parrain@test.fr', password: 'password123', dob: '1992-01-01', accept_terms: true, device_id: 'dev-parrain' } });
@@ -492,6 +500,10 @@ test('mission validée (postback) : revenu propriétaire, paiement + points util
     assert.equal(r.status, 201, JSON.stringify(r.body));
     const userTok = r.body.token, userId = r.body.user.id;
     r = await req(base, '/api/missions/start', { method: 'POST', token: userTok, body: { mission_id: missionId } });
+    assert.equal(r.status, 403, 'mission refusée sans email vérifié');
+    r = await req(base, `/api/admin/users/${userId}`, { method: 'POST', token: adminTok, body: { verify_email: true } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    r = await req(base, '/api/missions/start', { method: 'POST', token: userTok, body: { mission_id: missionId } });
     assert.equal(r.status, 201, JSON.stringify(r.body));
     const ext = r.body.external_id; assert.ok(ext);
     // Avant validation : aucun point, classement vide
@@ -511,9 +523,9 @@ test('mission validée (postback) : revenu propriétaire, paiement + points util
     assert.equal(me.body.user.points, 80, JSON.stringify(me.body.user));
     assert.equal(me.body.user.balance_cents, 0, 'la mission ne paie aucun euro');
     assert.equal(me.body.user.total_earned_cents, 0);
-    // Renvoi de vérification : sans messagerie configurée, réponse propre 503 (le bot ne simule rien)
+    // Renvoi de vérification sur un compte déjà vérifié (par l'admin ci-dessus) : réponse propre, rien à renvoyer
     const rv = await req(base, '/api/auth/resend-verify', { method: 'POST', token: userTok, body: {} });
-    assert.equal(rv.status, 503, JSON.stringify(rv.body));
+    assert.equal(rv.status, 200, JSON.stringify(rv.body));
     // Classements hebdomadaire et mensuel : 1re avec 80 pts
     lb = await req(base, '/api/leaderboard?type=weekly', { token: userTok });
     assert.equal(lb.body.rows[0].points, 80);
@@ -538,5 +550,17 @@ test('mission validée (postback) : revenu propriétaire, paiement + points util
     assert.equal(st.body.raw.revenue_total_cents, '100');
     assert.equal(st.body.raw.treasury_cents, '50');
     assert.equal(st.body.raw.collective_budget_cents, '580000', 'le budget reste visible par l’admin uniquement');
+    // Mission postback d'une utilisatrice non vérifiée : bloquée, puis débloquée à la vérification
+    r = await req(base, '/api/auth/register', { method: 'POST', body: { name: 'Bloquee', email: 'bloquee@test.fr', password: 'password123', dob: '1996-01-01', accept_terms: true } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const blockedTok = r.body.token, blockedId = r.body.user.id;
+    pb = await fetch(base + '/api/postback/partenaire-pts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ external_id: 'tx-bloquee', user_id: blockedId, status: 'validated', reward_cents: 50, token: 'secret-pts-test' }) });
+    assert.equal(pb.status, 200);
+    let bm = await req(base, '/api/me', { token: blockedTok });
+    assert.equal(bm.body.user.points, 0, 'points bloqués avant vérification email');
+    r = await req(base, `/api/admin/users/${blockedId}`, { method: 'POST', token: adminTok, body: { verify_email: true } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    bm = await req(base, '/api/me', { token: blockedTok });
+    assert.equal(bm.body.user.points, 50, 'points débloqués après vérification');
   } finally { proc.kill(); }
 });

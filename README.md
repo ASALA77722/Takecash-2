@@ -55,6 +55,10 @@ Avant d'ouvrir le site au public, vérifiez chaque point :
    renvoie automatiquement l'email de vérification aux comptes non vérifiés (toutes les
    20 minutes, au plus une fois par jour par compte), les utilisateurs peuvent le renvoyer
    depuis leur bandeau, et les adresses email jetables sont refusées à l'inscription.
+   La vérification est **obligatoire par défaut** pour démarrer une mission
+   (`require_verified`) : une mission validée avant vérification voit ses points
+   débloqués automatiquement dès que l'email est vérifié (lien cliqué ou admin).
+   Les liens de vérification expirent après 48 heures.
 5. **Mentions légales** : renseignez Éditeur, Adresse, Email et Hébergeur dans
    Administration → Paramètres → « Mentions légales » (obligatoire en France avant
    toute exploitation commerciale) et relisez la politique de confidentialité.
