@@ -1,0 +1,42 @@
+# RavenCash sur Fly.io — voir HEBERGEMENT.md (section Fly.io)
+# IMPORTANT : remplace le nom ci-dessous par un nom unique au niveau mondial
+# (ex. ravencash-12345), puis : fly apps create <nom>
+app = "ravencash"
+primary_region = "cdg"
+
+[build]
+  dockerfile = "Dockerfile.fly"
+
+# Base SQLite sur volume persistant (une seule machine : ne pas scaler à 2+)
+[[mounts]]
+  source = "ravencash_data"
+  destination = "/app/data"
+
+[env]
+  PORT = "3000"
+  # Derrière le proxy Fly (HTTPS terminé) : IP réelle + cookies Secure
+  TRUST_PROXY = "1"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
+
+[[services]]
+  internal_port = 3000
+  protocol = "tcp"
+  autostop = false
+  min_machines_running = 1
+
+  [[services.ports]]
+    port = 80
+    handlers = ["http"]
+    force_https = true
+
+  [[services.ports]]
+    port = 443
+    handlers = ["tls", "http"]
+
+  [services.concurrency]
+    type = "connections"
+    hard_limit = 100
+    soft_limit = 50

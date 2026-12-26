@@ -1,0 +1,15 @@
+# RavenCash — image Fly.io : identique au Dockerfile principal, exécutée en root
+# car les volumes Fly.io sont montés en root (l'app doit écrire dans /app/data).
+# À garder synchronisé avec Dockerfile.
+FROM node:22-alpine
+WORKDIR /app
+COPY package.json server.js ./
+COPY public ./public
+RUN mkdir -p /app/data
+ENV NODE_ENV=production \
+    PORT=3000 \
+    DATABASE_PATH=/app/data/data.db
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
+  CMD wget -qO- http://127.0.0.1:3000/health || exit 1
+CMD ["node", "server.js"]
