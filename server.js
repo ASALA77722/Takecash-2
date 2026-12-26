@@ -115,8 +115,22 @@ function freshRefCode() {
   while (db.prepare('SELECT id FROM users WHERE referral_code=?').get(code) && guard++ < 50) code = genRefCode();
   return code;
 }
-const hashPw = (pw) => { const s = uid(16); return s + ':' + crypto.scryptSync(pw, s, 64).toString('hex'); };
-const checkPw = (pw, stored) => { try { const [s, h] = stored.split(':'); return crypto.timingSafeEqual(Buffer.from(h, 'hex'), crypto.scryptSync(pw, s, 64)); } catch { return false; } };
+/* scrypt versionné : v2 = N=32768 (recommandation 2024+), ancien format salt:hash (N=16384) encore vérifié
+   et migré automatiquement au prochain login réussi (voir /api/auth/login). */
+const hashPw = (pw) => { const s = uid(16); return 'v2$32768$8$1$' + s + '$' + crypto.scryptSync(pw, s, 64, { N: 32768, r: 8, p: 1, maxmem: 67108864 }).toString('hex'); };
+const checkPw = (pw, stored) => {
+  try {
+    const str2 = String(stored || ''); const parts = str2.split('$');
+    let salt, hashHex, opts;
+    if (parts[0] === 'v2' && parts.length === 6) { opts = { N: +parts[1] || 32768, r: +parts[2] || 8, p: +parts[3] || 1, maxmem: 67108864 }; salt = parts[4]; hashHex = parts[5]; }
+    else { const [ls, lh] = str2.split(':'); salt = ls; hashHex = lh; opts = { N: 16384, r: 8, p: 1, maxmem: 67108864 }; }
+    const expect = Buffer.from(hashHex || '', 'hex');
+    const got = crypto.scryptSync(String(pw), salt, 64, opts);
+    return expect.length === got.length && crypto.timingSafeEqual(expect, got);
+  } catch { return false; }
+};
+/* Comparaison temps constant via empreintes SHA-256 (aucune fuite de longueur). */
+const safeEq = (a, b) => crypto.timingSafeEqual(crypto.createHash('sha256').update(String(a)).digest(), crypto.createHash('sha256').update(String(b)).digest());
 const sha = (t) => crypto.createHash('sha256').update(t).digest('hex');
 const DISPOSABLE_MAIL_DOMAINS = ['mailinator.com', 'guerrillamail.com', 'guerrillamailbox.com', 'temp-mail.org', 'temp-mail.io', '10minutemail.com', 'yopmail.com', 'throwaway.email', 'trashmail.com', 'fakeinbox.com', 'mintemail.com', 'maildrop.cc'];
 const eur = (c) => (c / 100).toFixed(2).replace('.', ',') + ' €';
@@ -237,6 +251,29 @@ function isHttpsReq(req) {
 function validHttpUrl(u) {
   if (!u) return true;
   try { const x = new URL(u); return x.protocol === 'http:' || x.protocol === 'https:'; } catch { return false; }
+}
+function isPrivateIp(host) {
+  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (h === 'localhost' || h.endsWith('.local') || h === '::1' || h === '::') return true;
+  if (net.isIP(h) === 4) {
+    const o = h.split('.').map(Number);
+    return o[0] === 10 || o[0] === 127 || o[0] === 0 || (o[0] === 172 && o[1] >= 16 && o[1] <= 31)
+      || (o[0] === 192 && o[1] === 168) || (o[0] === 169 && o[1] === 254) || (o[0] === 100 && o[1] >= 64 && o[1] <= 127)
+      || (o[0] === 198 && (o[1] === 18 || o[1] === 19)) || o[0] >= 224;
+  }
+  if (net.isIP(h) === 6) {
+    if (/^(fe[89ab]|fc|fd)/.test(h)) return true;
+    const m = h.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/); if (m) return isPrivateIp(m[1]);
+  }
+  return false;
+}
+/* Synchro fournisseur : jamais d'URL privée/loopback (anti-SSRF vers l'infrastructure interne).
+   Risque résiduel accepté et documenté : un nom public résolu en IP privée (DNS rebinding),
+   les URL étant configurées par un administrateur de confiance. */
+function assertPublicSyncUrl(u) {
+  let x; try { x = new URL(u); } catch { throw new Error('URL API invalide.'); }
+  if (x.protocol !== 'http:' && x.protocol !== 'https:') throw new Error('URL API invalide (http/https requis).');
+  if (isPrivateIp(x.hostname)) throw new Error('URL API refusée : adresse privée/loopback interdite.');
 }
 
 function mailConfigured() { return !!(process.env.SMTP_HOST || process.env.MAIL_WEBHOOK_URL); }
@@ -383,8 +420,9 @@ db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_refcode ON users(referral_c
    d'objets {id, title, description?, reward_cents|payout (en centimes ou €), duration?, conditions?, url?, category?}. */
 async function syncProviderOffers(prov) {
   if (!prov.api_url) throw new Error('Aucune URL API configurée pour ce fournisseur.');
-  if (!validHttpUrl(prov.api_url)) throw new Error('URL API invalide (http/https requis).');
-  const res = await fetch(prov.api_url, { headers: { Accept: 'application/json', ...(prov.api_key ? { Authorization: 'Bearer ' + prov.api_key } : {}) }, signal: AbortSignal.timeout(20000) });
+  assertPublicSyncUrl(prov.api_url);
+  const res = await fetch(prov.api_url, { headers: { Accept: 'application/json', ...(prov.api_key ? { Authorization: 'Bearer ' + prov.api_key } : {}) }, signal: AbortSignal.timeout(20000), redirect: 'manual' });
+  if (res.status >= 300 && res.status < 400) throw new Error('Redirection refusée (protection SSRF).');
   if (!res.ok) throw new Error('API du fournisseur : HTTP ' + res.status);
   const data = await res.json();
   const offers = (Array.isArray(data) ? data : (data.offers || data.data || data.results || [])).slice(0, 5000);
@@ -414,6 +452,23 @@ function rateLimited(key, max, windowMs) {
   const t = now(); const a = (rate.get(key) || []).filter(x => t - x < windowMs); a.push(t); rate.set(key, a);
   if (rate.size > 5000) for (const [k, v] of rate) if (!v.length || t - v[v.length - 1] > windowMs) rate.delete(k);
   return a.length > max;
+}
+/* Verrouillage PAR COMPTE : protège aussi contre la force brute distribuée (plusieurs IP),
+   que la limite par IP seule ne voit pas. Compromis assumé : pendant 15 min, même le bon
+   mot de passe est refusé — mais l'attaquant ne devine rien. */
+const loginFails = new Map();
+function loginLocked(email) {
+  const e = loginFails.get(email); if (!e) return false;
+  if (e.lockedUntil && e.lockedUntil <= now()) { loginFails.delete(email); return false; }
+  return !!e.lockedUntil;
+}
+function loginFailed(email) {
+  const t = now(); let e = loginFails.get(email) || { count: 0, first: t, lockedUntil: 0 };
+  if (!e.lockedUntil && t - e.first > 900e3) { e.count = 0; e.first = t; }
+  e.count++;
+  if (e.count >= 6) { e.lockedUntil = t + 900e3; e.count = 0; e.first = t + 900e3; }
+  loginFails.set(email, e);
+  if (loginFails.size > 5000) for (const [k, v] of loginFails) if (!v.lockedUntil || v.lockedUntil < t) loginFails.delete(k);
 }
 function readBody(req) {
   return new Promise((res, rej) => {
@@ -596,6 +651,10 @@ async function api(req, res, url) {
   const body = M === 'POST' ? await readBody(req) : {};
   const ip = clientIp(req);
   const user = cookieUser(req);
+  /* CSRF : tout POST — y compris login/inscription — exige l'en-tête applicatif X-Takecash.
+     Un site tiers ne peut pas l'ajouter sans déclencher un pré-vol CORS (absent ici). */
+  if (M === 'POST' && !P.startsWith('/api/postback/') && req.headers['x-takecash'] !== '1')
+    return sj(403, { error: 'Requête refusée (protection CSRF).' });
 
   if (P === '/api/public' && M === 'GET') {
     return sj(200, {
@@ -674,11 +733,15 @@ async function api(req, res, url) {
   }
   if (P === '/api/auth/login' && M === 'POST') {
     if (rateLimited('login:' + ip, 10, 900e3)) return sj(429, { error: 'Trop de tentatives de connexion.' });
-    const u = db.prepare('SELECT * FROM users WHERE email=?').get(str(body.email, 254).trim().toLowerCase());
+    const emailNorm = str(body.email, 254).trim().toLowerCase();
+    if (loginLocked(emailNorm)) { checkPw(str(body.password), DUMMY_HASH); return sj(429, { error: 'Trop de tentatives de connexion. Réessaie plus tard.' }); }
+    const u = db.prepare('SELECT * FROM users WHERE email=?').get(emailNorm);
     if (!u) checkPw(str(body.password), DUMMY_HASH); // temps de réponse comparable
-    if (!u || !checkPw(str(body.password), u.password_hash)) return sj(401, { error: 'Email ou mot de passe incorrect.' });
+    if (!u || !checkPw(str(body.password), u.password_hash)) { loginFailed(emailNorm); return sj(401, { error: 'Email ou mot de passe incorrect.' }); }
+    loginFails.delete(emailNorm);
     if (u.status === 'deleted') return sj(403, { error: 'Ce compte a été supprimé.' });
     if (u.status === 'banned') return sj(403, { error: 'Compte suspendu. Contactez l\u2019assistance.' });
+    if (!String(u.password_hash).startsWith('v2$')) db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashPw(str(body.password)), u.id); // migration scrypt v2
     const tok = makeSession(res, u.id, req, body.remember === false ? 1 : 30); // « Se souvenir de moi » : 30 jours, sinon 1 jour
     db.prepare('UPDATE users SET last_login_at=? WHERE id=?').run(now(), u.id);
     return sj(200, { ok: true, user: pubUser(u), token: tok });
@@ -1046,6 +1109,7 @@ async function api(req, res, url) {
     }
     if (P === '/api/admin/settings' && M === 'POST') {
       const NUMKEYS = ['treasury_cents', 'withdraw_min_cents', 'palier_points', 'palier_reward_cents', 'bonus_weekly_1', 'bonus_weekly_2', 'bonus_weekly_3', 'bonus_monthly_1', 'bonus_monthly_2', 'bonus_monthly_3', 'collective_goal_points', 'collective_budget_cents', 'referral_filleul_cents', 'referral_parrain_cents'];
+      const treasuryBefore = body.treasury_cents !== undefined ? +getSetting('treasury_cents', 0) : null;
       for (const k of NUMKEYS) if (body[k] !== undefined) {
         const v = Math.round(+body[k]);
         if (!isFinite(v) || v < 0) return sj(400, { error: 'Valeur invalide pour « ' + k + ' » (entier positif requis).' });
@@ -1063,7 +1127,7 @@ async function api(req, res, url) {
         if (k === 'legal_email' && v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return sj(400, { error: 'Email légal invalide.' });
         setSetting(k, v);
       }
-      audit(user.id, 'settings_update', Object.keys(body).filter(k => [...NUMKEYS, 'withdraw_methods', 'require_verified', ...Object.keys(TEXKEYS)].includes(k)).join(','));
+      audit(user.id, 'settings_update', Object.keys(body).filter(k => [...NUMKEYS, 'withdraw_methods', 'require_verified', ...Object.keys(TEXKEYS)].includes(k)).join(',') + (treasuryBefore !== null ? ' | trésorerie ' + treasuryBefore + '->' + getSetting('treasury_cents', '0') + ' cts' : ''));
       return sj(200, { ok: true });
     }
     if (P === '/api/admin/collective/fund' && M === 'POST') {
@@ -1149,13 +1213,13 @@ async function postback(req, res, slug) {
   const mode = prov.postback_auth || 'hmac';
   let authOk = false;
   if (!prov.postback_secret && mode !== 'ip') return sj(401, { error: 'Fournisseur mal configuré : secret postback manquant. Réauthentification refusée.' });
-  if (mode === 'token') authOk = !!prov.postback_secret && String(body.token || req.headers['x-postback-token'] || '') === prov.postback_secret;
+  if (mode === 'token') authOk = !!prov.postback_secret && safeEq(body.token || req.headers['x-postback-token'] || '', prov.postback_secret);
   else if (mode === 'ip') authOk = (prov.allowed_ips || '').split(',').map(x => x.trim()).filter(Boolean).includes(ip);
   else {
     const payload = `${extId}.${userId}.${body.status}`;
     const expect = crypto.createHmac('sha256', prov.postback_secret).update(payload).digest('hex');
     const got = String(body.signature || '');
-    authOk = got.length === expect.length && crypto.timingSafeEqual(Buffer.from(expect), Buffer.from(got));
+    authOk = safeEq(got, expect);
   }
   if (!authOk) return sj(401, { error: 'Authentification du postback refusée.' });
   const rewardFromBody = Math.max(0, Math.round(body.reward_cents ?? body.amount_cents ?? body.payout_cents ?? ((body.reward_eur ?? body.payout ?? body.reward ?? 0) * 100)));
@@ -1225,6 +1289,9 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) sendJson(res, 500, { error: 'Erreur interne.' }, req);
   }
 });
+server.headersTimeout = 20000; /* en-têtes lents coupés vite (anti slow-loris) */
+server.requestTimeout = 60000;
+server.keepAliveTimeout = 5000;
 server.on('error', (e) => { console.error('[RavenCash] Erreur serveur:', e.message); process.exitCode = 1; });
 server.listen(PORT, HOST, () => console.log(`[RavenCash] http://${HOST}:${PORT} — le premier compte créé devient administrateur.`));
 /* Arrêt propre (déploiement/redémarrage sans corruption de la base) */

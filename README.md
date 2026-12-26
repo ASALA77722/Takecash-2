@@ -141,7 +141,10 @@ Conversion de référence affichée aux utilisateurs : 55 points = 1 €
 
 ## Sécurité & conformité
 
-- Mots de passe hachés (scrypt), sessions HttpOnly (+ jeton Bearer pour mobile/iframe), CSRF par en-tête, rate-limiting, en-têtes de sécurité (CSP, nosniff…), jetons de vérification/réinitialisation hachés et à usage unique, révocation des sessions après réinitialisation/changement de mot de passe.
+- Mots de passe hachés **scrypt v2 (N=32768)**, anciens hachages migrés au login, sessions stockées hachées (HttpOnly, SameSite=Lax, Secure en HTTPS) + jeton Bearer pour mobile/iframe.
+- **CSRF par en-tête exigé sur tous les POST** (sauf postbacks serveur-à-serveur), **verrouillage du compte après 6 échecs de connexion** (15 min) en plus du rate-limit par IP, réponses de login à temps constant.
+- En-têtes de sécurité (CSP `script-src 'self'`, nosniff, Referrer-Policy, Permissions-Policy, HSTS en HTTPS), timeouts anti slow-loris, jetons de vérification/réinitialisation hachés, datés et à usage unique, révocation des sessions après réinitialisation/changement.
+- Postbacks authentifiés en **comparaison temps constant** (HMAC ou jeton), synchro fournisseur anti-SSRF (IP privées/loopback et redirections refusées), journal d'audit des actions admin sensibles (dont mouvements de trésorerie avant/après).
 - Âge 16+ vérifié à l'inscription ; vérification email et réinitialisation par liens réels envoyés par email.
 - Anti multi-comptes (signalement IP/appareil répétés), rôles user/admin, journal d'audit admin.
 - Changement de mot de passe connecté (révoque toutes les sessions).

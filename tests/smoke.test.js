@@ -96,6 +96,12 @@ test('parcours complet de publication', async () => {
     const provId = r.body.id;
     r = await req(base, '/api/admin/providers', { method: 'POST', token: adminTok, body: { slug: 'manuel-test', name: 'Doublon', requires_cash_rewards: true } });
     assert.equal(r.status, 409);
+    // Anti-SSRF : une synchro vers une adresse privée/loopback est refusée avant tout appel réseau
+    r = await req(base, '/api/admin/providers', { method: 'POST', token: adminTok, body: { slug: 'ssrf-test', name: 'Fournisseur SSRF', requires_cash_rewards: true, enabled: true, integration_type: 'api', api_url: 'http://127.0.0.1:9/offres' } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    r = await req(base, `/api/admin/providers/${r.body.id}/sync`, { method: 'POST', token: adminTok, body: {} });
+    assert.equal(r.status, 400, JSON.stringify(r.body));
+    assert.match(r.body.error, /privée|loopback/, 'SSRF refusée explicitement');
 
     // Catégorie en doublon = 409 ; mission à 0 € = 400 ; mission valide
     r = await req(base, '/api/admin/categories', { method: 'POST', token: adminTok, body: { slug: 'videos', name: 'Doublon' } });
@@ -275,10 +281,13 @@ test('headers de sécurité et fichiers statiques', async () => {
     const appJs = await r.text();
     assert.ok(appJs.includes('tc_token'));
     assert.ok(appJs.includes('hideSplash'), 'sortie de l’écran de chargement branchée sur le démarrage');
+    assert.ok(appJs.includes('https?:'), 'lien partenaire ouvert uniquement en http/https');
     r = await fetch(base + '/', { method: 'HEAD' });
     assert.equal(r.status, 200);
     assert.equal(await r.text(), '');
     // Jeton aussi accepté via l'en-tête de secours X-Session-Token (navigateurs mobiles intégrés)
+    const noCsrf = await fetch(base + '/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Sans En-tête', email: 'sans-tete@test.fr', password: 'password123', dob: '1995-01-01', accept_terms: true }) });
+    assert.equal(noCsrf.status, 403, 'POST sans en-tête CSRF refusé, y compris l’inscription');
     const regRes = await fetch(base + '/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Takecash': '1' }, body: JSON.stringify({ name: 'Mobile Test', email: 'mobile@test.fr', password: 'password123', dob: '1995-01-01', accept_terms: true }) });
     assert.equal(regRes.status, 201);
     const reg = await regRes.json();
@@ -294,6 +303,13 @@ test('headers de sécurité et fichiers statiques', async () => {
     assert.equal((await meNotVerified.json()).user.email_verified, false, 'toujours non vérifié sans email reçu');
     const wRes = await fetch(base + '/api/wallet', { headers: { 'X-Session-Token': reg.token } });
     assert.equal(wRes.status, 200, 'portefeuille via X-Session-Token');
+    // Compte verrouillé après 6 mots de passe faux — même le bon mot de passe est refusé pendant le verrou
+    for (let i = 0; i < 6; i++) {
+      const bad = await req(base, '/api/auth/login', { method: 'POST', body: { email: 'mobile@test.fr', password: 'mauvais-mot-de-passe' } });
+      assert.equal(bad.status, 401);
+    }
+    const lockedR = await req(base, '/api/auth/login', { method: 'POST', body: { email: 'mobile@test.fr', password: 'password123' } });
+    assert.equal(lockedR.status, 429, 'compte verrouillé après 6 échecs');
     r = await fetch(base + '/api/inconnu');
     assert.equal(r.status, 401); // non connecté et route inconnue : refus explicite
   } finally { proc.kill(); }

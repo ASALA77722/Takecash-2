@@ -152,7 +152,7 @@ async function vMissions(){
  if (!ME){ location.hash='#/connexion'; return; }
  b.disabled=true; b.textContent='Démarrage…';
  try{ const r = await api('/api/missions/start',{method:'POST',body:{mission_id:+b.dataset.start}});
- toast(r.message); if (r.url) window.open(r.url, '_blank', 'noopener'); vMissions();
+ toast(r.message); if (r.url && /^https?:\/\//i.test(r.url)) window.open(r.url, '_blank', 'noopener'); vMissions();
  }catch(e){ toast(e.message); b.disabled=false; b.textContent='🚀 Démarrer'; }
  });
 }
